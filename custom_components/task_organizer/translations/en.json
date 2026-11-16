@@ -15,11 +15,17 @@
       "init": {
         "title": "TaskOrganizer Settings",
         "data": {
-          "overdue_days": "Days until overdue",
+          "assignees_deviation_threshold": "Assignee adjustment threshold (%)",
           "color_done": "Color: Done (Hex Code)",
-          "point_goals": "Monthly Point Goals",
           "color_due": "Color: Due (Hex Code)",
-          "color_overdue": "Color: Overdue (Hex Code)"
+          "color_overdue": "Color: Overdue (Hex Code)",
+          "enable_assignees_suggestions": "Enable assignee suggestions",
+          "enable_interval_suggestions": "Enable interval suggestions",
+          "enable_points_suggestions": "Enable points suggestions",
+          "interval_deviation_threshold": "Interval adjustment threshold (%)",
+          "overdue_days": "Days until overdue",
+          "point_goals": "Monthly Point Goals",
+          "points_deviation_threshold": "Points adjustment threshold (%)"
         }
       }
     }

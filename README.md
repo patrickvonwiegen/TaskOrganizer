@@ -19,7 +19,8 @@ Suggestions for improvement or bug reports are welcome.
 * **File Attachments**: Attach files and images directly to your tasks. 
 * **Calendar View**: A Home Assistant calendar entity (`calendar.task_organizer_calendar`) that displays upcoming, overdue, and completed tasks as full-day events.
 * **Audit Log per Task (History)**: Keep track of every change with a detailed audit log.
-* **Configuration**: Manage global settings, colors, overdue thresholds, and task templates. Secure your data by exporting all tasks to a JSON file or importing them back.
+* **Adaptive Task Learning & Suggestions**: Automatically detects deviations between configured intervals, points, or assignees and actual completion history, suggesting optimizations with one click.
+* **Configuration**: Manage global settings, colors, overdue thresholds, suggestion preferences, and task templates. Secure your data by exporting all tasks to a JSON file or importing them back.
 * **Kanban Board**: Keep track of all your tasks at a glance.
 
 ## Installation
@@ -123,7 +124,7 @@ show_user_select: true # Allows selecting a specific user
 ```
 
 ### 5. Settings (task-organizer-settings)
-Allows customization of colors, task behavior (overdue thresholds, points distribution), data export, and factory resets.
+Allows customization of colors, task behavior (overdue thresholds, points distribution), suggestions (deviation thresholds and toggles for intervals, points, and assignees, with separate reset options), data export, and factory resets.
 
 <img width="306" height="784" alt="image" src="https://github.com/user-attachments/assets/712adebe-b78b-4843-a2a6-5cbbf2823a5f" />
 

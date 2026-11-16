@@ -13,6 +13,12 @@ from .const import (
     DEFAULT_COLOR_DUE,
     DEFAULT_COLOR_OVERDUE,
     DEFAULT_OVERDUE_DAYS,
+    DEFAULT_ENABLE_INTERVAL_SUGGESTIONS,
+    DEFAULT_INTERVAL_DEVIATION_THRESHOLD,
+    DEFAULT_ENABLE_POINTS_SUGGESTIONS,
+    DEFAULT_POINTS_DEVIATION_THRESHOLD,
+    DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS,
+    DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD,
 )
 
 
@@ -61,6 +67,12 @@ class TaskOrganizerOptionsFlowHandler(config_entries.OptionsFlow):
             vol.Optional("color_done", default=options.get("color_done", DEFAULT_COLOR_DONE)): str,
             vol.Optional("color_due", default=options.get("color_due", DEFAULT_COLOR_DUE)): str,
             vol.Optional("color_overdue", default=options.get("color_overdue", DEFAULT_COLOR_OVERDUE)): str,
+            vol.Optional("enable_interval_suggestions", default=options.get("enable_interval_suggestions", DEFAULT_ENABLE_INTERVAL_SUGGESTIONS)): bool,
+            vol.Optional("interval_deviation_threshold", default=options.get("interval_deviation_threshold", DEFAULT_INTERVAL_DEVIATION_THRESHOLD)): int,
+            vol.Optional("enable_points_suggestions", default=options.get("enable_points_suggestions", DEFAULT_ENABLE_POINTS_SUGGESTIONS)): bool,
+            vol.Optional("points_deviation_threshold", default=options.get("points_deviation_threshold", DEFAULT_POINTS_DEVIATION_THRESHOLD)): int,
+            vol.Optional("enable_assignees_suggestions", default=options.get("enable_assignees_suggestions", DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS)): bool,
+            vol.Optional("assignees_deviation_threshold", default=options.get("assignees_deviation_threshold", DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD)): int,
         })
 
         return self.async_show_form(step_id="init", data_schema=data_schema)

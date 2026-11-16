@@ -15,11 +15,17 @@
       "init": {
         "title": "TaskOrganizer Einstellungen",
         "data": {
-          "overdue_days": "Tage bis überfällig",
+          "assignees_deviation_threshold": "Bearbeiteranpassung ab (%)",
           "color_done": "Farbe: Erledigt (Hex-Code)",
-          "point_goals": "Monatliche Punktziele",
           "color_due": "Farbe: Fällig (Hex-Code)",
-          "color_overdue": "Farbe: Überfällig (Hex-Code)"
+          "color_overdue": "Farbe: Überfällig (Hex-Code)",
+          "enable_assignees_suggestions": "Bearbeiter-Vorschläge aktivieren",
+          "enable_interval_suggestions": "Intervall-Vorschläge aktivieren",
+          "enable_points_suggestions": "Punkte-Vorschläge aktivieren",
+          "interval_deviation_threshold": "Intervallanpassung ab (%)",
+          "overdue_days": "Tage bis überfällig",
+          "point_goals": "Monatliche Punktziele",
+          "points_deviation_threshold": "Punkteanpassung ab (%)"
         }
       }
     }

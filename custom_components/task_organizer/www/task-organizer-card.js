@@ -46,6 +46,8 @@ class TaskOrganizerCard extends HTMLElement {
     this._distribution = {};
     this.addEventListener('click', (ev) => this._handleCardClick(ev));
     this.addEventListener('task-saved', (e) => this._onTaskSaved(e));
+    this.addEventListener('ignore-deviation', (e) => this._onIgnoreDeviation(e));
+    this.addEventListener('reset-task-ignored-deviations', (e) => this._onResetTaskIgnoredDeviations(e));
     this.addEventListener('task-deleted', (e) => this._deleteTask(e.detail.taskId, e.detail.confirmed));
     this.addEventListener('proceed-to-assignee', (e) => this._proceedToAssigneeCheck(e.detail.taskId));
     this.addEventListener('subtasks-saved', (e) => this._fetchData());
@@ -239,7 +241,7 @@ class TaskOrganizerCard extends HTMLElement {
     ev.stopPropagation();
     const taskId = target.dataset?.id;
 
-    if (target.id === 'btn-add-task') this.shadowRoot.getElementById('modal-task').open(null, null, this.templates, this.users, this._hass);
+    if (target.id === 'btn-add-task') this.shadowRoot.getElementById('modal-task').open(null, null, this.templates, this.users, this._hass, this.settings, this.history);
     else if (target.id === 'btn-search-toggle') {
         this._searchVisible = !this._searchVisible;
         if (!this._searchVisible) {
@@ -260,7 +262,7 @@ class TaskOrganizerCard extends HTMLElement {
         this._renderTaskList();
     } 
     else if (target.classList?.contains('btn-complete')) this._checkCompleteAction(taskId);
-    else if (target.classList?.contains('btn-edit')) this.shadowRoot.getElementById('modal-task').open(taskId, this.tasks[taskId], this.templates, this.users, this._hass);
+    else if (target.classList?.contains('btn-edit')) this.shadowRoot.getElementById('modal-task').open(taskId, this.tasks[taskId], this.templates, this.users, this._hass, this.settings, this.history);
     else if (target.classList?.contains('btn-delete')) this._deleteTask(taskId);
     else if (target.classList?.contains('suggestion-item')) this._applyTemplate(target.dataset.id);
     else if (target.id === 'btn-prev-page') {
@@ -357,6 +359,38 @@ class TaskOrganizerCard extends HTMLElement {
     }).catch(err => {
         console.error("TaskOrganizer: Fehler beim Speichern", err);
         this._showToast("Fehler: " + (err.message || "Unbekannter Fehler"));
+    });
+  }
+
+  /**
+   * Handles ignoring a task learning deviation recommendation.
+   * @param {CustomEvent} e - The custom event containing taskId and type.
+   */
+  _onIgnoreDeviation(e) {
+    const { taskId, type } = e.detail;
+    if (!this.settings) this.settings = {};
+    if (!this.settings.ignored_deviations) this.settings.ignored_deviations = {};
+    if (!this.settings.ignored_deviations[taskId]) this.settings.ignored_deviations[taskId] = {};
+    this.settings.ignored_deviations[taskId][type] = true;
+
+    this._hass.callWS({
+      type: 'task_organizer/update_settings',
+      settings: { ignored_deviations: { ...this.settings.ignored_deviations } }
+    });
+  }
+
+  /**
+   * Handles restoring ignored learning suggestions for a specific task.
+   * @param {CustomEvent} e - The custom event containing taskId.
+   */
+  _onResetTaskIgnoredDeviations(e) {
+    const { taskId } = e.detail;
+    if (!this.settings) this.settings = {};
+    if (!this.settings.ignored_deviations) this.settings.ignored_deviations = {};
+    delete this.settings.ignored_deviations[taskId];
+    this._hass.callWS({
+      type: 'task_organizer/update_settings',
+      settings: { ignored_deviations: { ...this.settings.ignored_deviations } }
     });
   }
 

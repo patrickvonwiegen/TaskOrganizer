@@ -15,18 +15,22 @@ export class TaskOrganizerTaskModal extends HTMLElement {
     this._currentIcon = "mdi:broom";
     this._previousInterval = 7;
     this._isOnetime = false;
+    this._settings = {};
+    this._history = [];
   }
 
   localize(key, replace = null) {
     return localize(this._hass, key, replace);
   }
 
-  open(taskId, task, templates, users, hass) {
+  open(taskId, task, templates, users, hass, settings = {}, history = []) {
     this._editingTaskId = taskId;
     this._task = task;
     this._templates = templates || {};
     this._users = users;
     this._hass = hass;
+    this._settings = settings ? JSON.parse(JSON.stringify(settings)) : {};
+    this._history = history || [];
     this._subtasks = [];
     this._currentTaskImages = [];
     
@@ -167,6 +171,8 @@ export class TaskOrganizerTaskModal extends HTMLElement {
     this._renderModalSubtasks();
     this._renderImageGallery();
     this._loadTaskHistory(taskId);
+    this._checkDeviations();
+    this._updateResetSuggestionsButton();
 
     const picker = this.shadowRoot.getElementById('f-icon-picker');
     if (picker) {
@@ -231,6 +237,8 @@ export class TaskOrganizerTaskModal extends HTMLElement {
         if (btnOnetime) btnOnetime.classList.add('active');
         if (btnRecurring) btnRecurring.classList.remove('active');
         if (selector) selector.setAttribute('data-active', 'onetime');
+        const intervalBanner = this.shadowRoot.querySelector('.task-suggestion-banner[data-type="interval"]');
+        if (intervalBanner) intervalBanner.style.display = 'none';
     } else {
         if (intervalField) {
             intervalField.disabled = false;
@@ -240,6 +248,8 @@ export class TaskOrganizerTaskModal extends HTMLElement {
         if (btnOnetime) btnOnetime.classList.remove('active');
         if (btnRecurring) btnRecurring.classList.add('active');
         if (selector) selector.setAttribute('data-active', 'recurring');
+        const intervalBanner = this.shadowRoot.querySelector('.task-suggestion-banner[data-type="interval"]');
+        if (intervalBanner) intervalBanner.style.display = 'flex';
     }
   }
 
@@ -365,6 +375,280 @@ export class TaskOrganizerTaskModal extends HTMLElement {
           leftBtn.style.display = 'none';
           rightBtn.style.display = 'none';
       }
+  }
+
+  /**
+   * Analyzes historical task completions to detect interval or points deviations
+   * and renders suggestion banners between header and navigation tabs if applicable.
+   */
+  _checkDeviations() {
+    const container = this.shadowRoot.getElementById('task-suggestions-container');
+    if (!container) return;
+    container.innerHTML = '';
+
+    // Only applicable when editing an existing task
+    if (!this._editingTaskId || !this._task) return;
+
+    // Filter completions from history for this task
+    const taskHistory = (this._history || []).filter(h => h.task_id === this._editingTaskId && h.timestamp);
+    if (!taskHistory || taskHistory.length === 0) return;
+
+    // Sort chronologically (oldest to newest)
+    const sorted = [...taskHistory].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+
+    // Group entries into completion events (within 60 seconds)
+    const completionEvents = [];
+    sorted.forEach(entry => {
+      const entryTime = new Date(entry.timestamp).getTime();
+      const lastEvent = completionEvents[completionEvents.length - 1];
+      if (lastEvent && Math.abs(entryTime - lastEvent.timestamp.getTime()) < 60000) {
+        lastEvent.totalPoints += (parseFloat(entry.points) || 0);
+        lastEvent.entries.push(entry);
+      } else {
+        completionEvents.push({
+          timestamp: new Date(entry.timestamp),
+          totalPoints: parseFloat(entry.points) || 0,
+          entries: [entry]
+        });
+      }
+    });
+
+    const ignored = this._settings?.ignored_deviations?.[this._editingTaskId] || {};
+
+    // 1. INTERVAL DEVIATION CHECK
+    const isIntervalEnabled = this._settings?.enable_interval_suggestions !== false;
+    const configuredInterval = parseInt(this._task.interval);
+    // Only check if recurring task (interval > 0) and at least 2 completions
+    if (isIntervalEnabled && configuredInterval > 0 && completionEvents.length >= 2 && !ignored.interval && !this._isOnetime) {
+      // Filter out completion events that occurred within 2 hours of previous to avoid duplicate clicks
+      const validEvents = [];
+      completionEvents.forEach(evt => {
+        if (validEvents.length === 0) {
+          validEvents.push(evt);
+        } else {
+          const diffHours = (evt.timestamp.getTime() - validEvents[validEvents.length - 1].timestamp.getTime()) / (1000 * 3600);
+          if (diffHours >= 2) {
+            validEvents.push(evt);
+          }
+        }
+      });
+
+      if (validEvents.length >= 2) {
+        const firstTime = validEvents[0].timestamp.getTime();
+        const lastTime = validEvents[validEvents.length - 1].timestamp.getTime();
+        const intervalCount = validEvents.length - 1;
+        const avgDays = (lastTime - firstTime) / (intervalCount * 24 * 3600 * 1000);
+        const suggestedInterval = Math.max(1, Math.round(avgDays));
+
+        const intervalThresholdPct = (this._settings?.interval_deviation_threshold !== undefined 
+          ? parseInt(this._settings.interval_deviation_threshold) 
+          : 20) / 100;
+
+        const diff = Math.abs(suggestedInterval - configuredInterval);
+        const deviationPct = diff / configuredInterval;
+
+        if (suggestedInterval !== configuredInterval && deviationPct >= intervalThresholdPct) {
+          this._renderSuggestionBanner(container, 'interval', {
+            suggested: suggestedInterval,
+            configured: configuredInterval
+          });
+        }
+      }
+    }
+
+    // 2. POINTS DEVIATION CHECK
+    // Only check if enabled, full_points_distribution is false, at least 1 completion, and not ignored
+    const isPointsEnabled = this._settings?.enable_points_suggestions !== false;
+    const isFullPoints = this._settings?.full_points_distribution === true;
+    const configuredPoints = parseInt(this._task.complexity) || 5;
+
+    if (isPointsEnabled && !isFullPoints && completionEvents.length >= 1 && !ignored.points) {
+      const totalPointsSum = completionEvents.reduce((sum, e) => sum + e.totalPoints, 0);
+      const avgPoints = totalPointsSum / completionEvents.length;
+      const suggestedPoints = Math.min(10, Math.max(1, Math.round(avgPoints)));
+
+      const pointsThresholdPct = (this._settings?.points_deviation_threshold !== undefined
+        ? parseInt(this._settings.points_deviation_threshold)
+        : 20) / 100;
+
+      const diff = Math.abs(suggestedPoints - configuredPoints);
+      const deviationPct = diff / configuredPoints;
+
+      if (suggestedPoints !== configuredPoints && deviationPct >= pointsThresholdPct) {
+        this._renderSuggestionBanner(container, 'points', {
+          suggested: suggestedPoints,
+          configured: configuredPoints
+        });
+      }
+    }
+
+    // 3. ASSIGNEES DEVIATION CHECK
+    const isAssigneesEnabled = this._settings?.enable_assignees_suggestions !== false;
+    if (isAssigneesEnabled && completionEvents.length >= 2 && !ignored.assignees) {
+      const userCompletionCounts = {};
+      const totalEvents = completionEvents.length;
+
+      completionEvents.forEach(evt => {
+        const eventUserIds = new Set();
+        evt.entries.forEach(e => {
+          if (e.user_id) eventUserIds.add(e.user_id);
+        });
+        eventUserIds.forEach(uid => {
+          userCompletionCounts[uid] = (userCompletionCounts[uid] || 0) + 1;
+        });
+      });
+
+      const assigneesThresholdPct = (this._settings?.assignees_deviation_threshold !== undefined
+        ? parseInt(this._settings.assignees_deviation_threshold)
+        : 50);
+
+      const recommendedUids = Object.entries(userCompletionCounts)
+        .filter(([_, count]) => (count / totalEvents) * 100 >= assigneesThresholdPct)
+        .map(([uid, _]) => uid);
+
+      if (recommendedUids.length > 0) {
+        const currentAssignees = (this._task.assignees || []).slice().sort();
+        const sortedRecommended = recommendedUids.slice().sort();
+
+        const isSame = currentAssignees.length === sortedRecommended.length &&
+          currentAssignees.every((uid, i) => uid === sortedRecommended[i]);
+
+        if (!isSame) {
+          this._renderSuggestionBanner(container, 'assignees', {
+            suggested: sortedRecommended,
+            configured: currentAssignees
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * Renders a suggestion banner for interval or points deviation.
+   * @param {HTMLElement} container - The container element to append the banner to.
+   * @param {string} type - The deviation type ('interval' or 'points').
+   * @param {object} data - Object containing suggested and configured values.
+   */
+  _renderSuggestionBanner(container, type, data) {
+    const banner = document.createElement('div');
+    banner.className = 'task-suggestion-banner';
+    banner.dataset.type = type;
+
+    let message = '';
+    if (type === 'interval') {
+      const actualUnit = data.suggested === 1 ? this.localize('day_single') : this.localize('day_plural');
+      const confUnit = data.configured === 1 ? this.localize('day_single') : this.localize('day_plural');
+      message = this.localize('interval_deviation_msg', {
+        actual: `${data.suggested} ${actualUnit}`,
+        configured: `${data.configured} ${confUnit}`
+      });
+    } else if (type === 'points') {
+      const actualUnit = data.suggested === 1 ? this.localize('point_single') : this.localize('point_plural');
+      const confUnit = data.configured === 1 ? this.localize('point_single') : this.localize('point_plural');
+      message = this.localize('points_deviation_msg', {
+        actual: `${data.suggested} ${actualUnit}`,
+        configured: `${data.configured} ${confUnit}`
+      });
+    } else if (type === 'assignees') {
+      const getNames = (uids) => {
+        if (!uids || uids.length === 0) return this.localize('none');
+        return uids.map(uid => (this._users && this._users[uid]) ? this._users[uid] : uid).join(', ');
+      };
+      message = this.localize('assignees_deviation_msg', {
+        actual: getNames(data.suggested),
+        configured: getNames(data.configured)
+      });
+    }
+
+    banner.innerHTML = `
+      <div class="task-suggestion-text">
+        <ha-icon icon="mdi:lightbulb-auto-outline" style="color: var(--primary-color); --mdc-icon-size: 20px; flex-shrink: 0;"></ha-icon>
+        <span>${message}</span>
+      </div>
+      <div class="task-suggestion-actions">
+        <ha-button appearance="plain" size="small" class="btn-suggestion-apply" data-type="${type}" style="--mdc-theme-primary: var(--primary-color); font-weight: 500;">
+          ${this.localize('apply')}
+        </ha-button>
+        <ha-button appearance="plain" size="small" class="btn-suggestion-ignore" data-type="${type}" style="color: var(--secondary-text-color);">
+          ${this.localize('ignore')}
+        </ha-button>
+      </div>
+    `;
+
+    banner.querySelector('.btn-suggestion-apply')?.addEventListener('click', () => {
+      if (type === 'interval') {
+        const intervalInput = this.shadowRoot.getElementById('f-interval');
+        if (intervalInput) {
+          intervalInput.value = data.suggested;
+          this._previousInterval = data.suggested;
+        }
+      } else if (type === 'points') {
+        const pointsInput = this.shadowRoot.getElementById('f-complexity');
+        if (pointsInput) {
+          pointsInput.value = data.suggested;
+        }
+      } else if (type === 'assignees') {
+        this.shadowRoot.querySelectorAll('.assignee-cb').forEach(cb => {
+          cb.checked = data.suggested.includes(cb.value);
+        });
+      }
+      banner.remove();
+    });
+
+    banner.querySelector('.btn-suggestion-ignore')?.addEventListener('click', () => {
+      banner.remove();
+      if (!this._settings.ignored_deviations) this._settings.ignored_deviations = {};
+      if (!this._settings.ignored_deviations[this._editingTaskId]) {
+        this._settings.ignored_deviations[this._editingTaskId] = {};
+      }
+      this._settings.ignored_deviations[this._editingTaskId][type] = true;
+      this._updateResetSuggestionsButton();
+
+      this.dispatchEvent(new CustomEvent('ignore-deviation', {
+        detail: { taskId: this._editingTaskId, type },
+        bubbles: true,
+        composed: true
+      }));
+    });
+
+    container.appendChild(banner);
+  }
+
+  /**
+   * Resets ignored deviation suggestions for the currently edited task.
+   */
+  _resetTaskSuggestions() {
+    if (!this._editingTaskId) return;
+    if (this._settings?.ignored_deviations) {
+      delete this._settings.ignored_deviations[this._editingTaskId];
+    }
+    this.dispatchEvent(new CustomEvent('reset-task-ignored-deviations', {
+      detail: { taskId: this._editingTaskId },
+      bubbles: true,
+      composed: true
+    }));
+    this._updateResetSuggestionsButton();
+    this._checkDeviations();
+  }
+
+  /**
+   * Updates the visibility of the button to restore ignored suggestions in the misc tab.
+   */
+  _updateResetSuggestionsButton() {
+    const row = this.shadowRoot.getElementById('row-reset-task-suggestions');
+    if (!row) return;
+    row.style.display = this._hasIgnoredDeviations() ? 'block' : 'none';
+  }
+
+  /**
+   * Checks whether the current task has any ignored suggestions.
+   * @returns {boolean} True if any suggestions have been ignored for this task.
+   */
+  _hasIgnoredDeviations() {
+    if (!this._editingTaskId || !this._settings?.ignored_deviations) return false;
+    const taskIgnored = this._settings.ignored_deviations[this._editingTaskId];
+    if (!taskIgnored) return false;
+    return Object.values(taskIgnored).some(v => v === true);
   }
 
   _loadTaskHistory(taskId) {
@@ -774,6 +1058,18 @@ export class TaskOrganizerTaskModal extends HTMLElement {
         .modal-footer-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
         .btn-danger { color: var(--error-color, #F44336) !important; --mdc-theme-primary: var(--error-color, #F44336); }
         .btn-danger ha-icon { --mdc-icon-size: 18px; margin-right: 4px; }
+        .task-suggestions-container { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; width: 100%; box-sizing: border-box; }
+        .task-suggestion-banner { display: flex; flex-direction: column; gap: 8px; background: rgba(var(--rgb-primary-color, 33, 150, 243), 0.08); border: 1px solid rgba(var(--rgb-primary-color, 33, 150, 243), 0.25); border-radius: 8px; padding: 10px 12px; font-size: 13px; color: var(--primary-text-color); box-sizing: border-box; width: 100%; }
+        .task-suggestion-text { display: flex; align-items: flex-start; gap: 10px; line-height: 1.4; word-break: break-word; }
+        .task-suggestion-text ha-icon { margin-top: 2px; }
+        .task-suggestion-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+        .task-suggestion-actions ha-button { white-space: nowrap; }
+        @media (min-width: 600px) {
+            .task-suggestion-banner { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; flex-wrap: wrap; }
+            .task-suggestion-text { align-items: center; flex: 1 1 280px; }
+            .task-suggestion-text ha-icon { margin-top: 0; }
+            .task-suggestion-actions { flex-shrink: 0; margin-left: auto; }
+        }
       </style>
       <div id="task-modal" class="modal">
           <div class="modal-content">
@@ -791,6 +1087,8 @@ export class TaskOrganizerTaskModal extends HTMLElement {
                       </button>
                   </div>
               </div>
+              
+              <div id="task-suggestions-container" class="task-suggestions-container"></div>
               
               <div class="tabs-container">
                   <button class="scroll-indicator" id="scroll-left" style="display: none;">&lt;</button>
@@ -898,6 +1196,12 @@ export class TaskOrganizerTaskModal extends HTMLElement {
                           <div id="f-images-gallery" class="image-gallery"></div>
                           <input type="file" id="f-images-upload" multiple accept="*/*" style="display: none;">
                       </div>
+                  </div>
+                  <div id="row-reset-task-suggestions" style="display: none; padding-top: 8px; border-top: 1px solid var(--divider-color); margin-top: 8px;">
+                      <ha-button appearance="plain" id="btn-reset-task-suggestions" style="--mdc-theme-primary: var(--primary-color);">
+                          <ha-icon icon="mdi:restore" slot="icon" style="margin-right: 4px;"></ha-icon>
+                          ${this.localize('reset_ignored_suggestions')}
+                      </ha-button>
                   </div>
               </div>
               
@@ -1079,6 +1383,7 @@ export class TaskOrganizerTaskModal extends HTMLElement {
     this.shadowRoot.getElementById('btn-add-subtask').addEventListener('click', () => this._addSubtask());
     this.shadowRoot.getElementById('btn-modal-cancel').addEventListener('click', () => this._close());
     this.shadowRoot.getElementById('btn-modal-save').addEventListener('click', () => this._saveTask());
+    this.shadowRoot.getElementById('btn-reset-task-suggestions')?.addEventListener('click', () => this._resetTaskSuggestions());
     
     const iconPicker = this.shadowRoot.getElementById('f-icon-picker');
     if (iconPicker) iconPicker.addEventListener('value-changed', (e) => this._currentIcon = e.detail.value);

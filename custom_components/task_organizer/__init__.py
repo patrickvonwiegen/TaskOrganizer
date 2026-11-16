@@ -1,5 +1,6 @@
 """Initialization of the TaskOrganizer integration."""
 
+import copy
 import logging
 import time
 import uuid
@@ -29,6 +30,13 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
     STORAGE_KEY_AUDIT_LOG,
+    DEFAULT_OVERDUE_DAYS,
+    DEFAULT_ENABLE_INTERVAL_SUGGESTIONS,
+    DEFAULT_INTERVAL_DEVIATION_THRESHOLD,
+    DEFAULT_ENABLE_POINTS_SUGGESTIONS,
+    DEFAULT_POINTS_DEVIATION_THRESHOLD,
+    DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS,
+    DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD,
     WS_TYPE_GET_TASK_AUDIT_LOG,
     WS_TYPE_ADD_TASK,
     WS_TYPE_COMPLETE_TASK,
@@ -152,7 +160,9 @@ async def _cleanup_audit_events(hass: HomeAssistant, task_id: str):
 async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
     """Called when options are changed via the UI gear icon."""
     # Update the settings in the main data structure
-    hass.data[DOMAIN]["data"]["settings"] = dict(entry.options)
+    settings = copy.deepcopy(dict(entry.options))
+    settings.setdefault("ignored_deviations", {})
+    hass.data[DOMAIN]["data"]["settings"] = settings
 
     hass.bus.async_fire(EVENT_TASK_UPDATED)
 
@@ -238,7 +248,16 @@ async def ws_get_data(hass: HomeAssistant, connection: websocket_api.ActiveConne
     
     # Create a copy to avoid accidentally modifying the original dictionary
     response_data = dict(data)
-    response_data["settings"] = dict(entry.options)
+    settings = copy.deepcopy(dict(entry.options))
+    settings.setdefault("overdue_days", DEFAULT_OVERDUE_DAYS)
+    settings.setdefault("enable_interval_suggestions", DEFAULT_ENABLE_INTERVAL_SUGGESTIONS)
+    settings.setdefault("interval_deviation_threshold", DEFAULT_INTERVAL_DEVIATION_THRESHOLD)
+    settings.setdefault("enable_points_suggestions", DEFAULT_ENABLE_POINTS_SUGGESTIONS)
+    settings.setdefault("points_deviation_threshold", DEFAULT_POINTS_DEVIATION_THRESHOLD)
+    settings.setdefault("enable_assignees_suggestions", DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS)
+    settings.setdefault("assignees_deviation_threshold", DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD)
+    settings.setdefault("ignored_deviations", {})
+    response_data["settings"] = settings
     response_data["audit_log"] = hass.data.get(DOMAIN, {}).get("audit_data", {}).get("audit_log", [])
     
     connection.send_result(msg["id"], response_data)
@@ -588,7 +607,7 @@ async def ws_update_settings(hass: HomeAssistant, connection: websocket_api.Acti
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     
     # Update the Entry-Options with the new settings from the card
-    new_options = dict(entry.options)
+    new_options = copy.deepcopy(dict(entry.options))
     new_options.update(msg["settings"])
     
     hass.config_entries.async_update_entry(entry, options=new_options)
@@ -910,7 +929,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data.setdefault("templates", {})
 
     # IMPORTANT: Ensure settings from config entry options are always reflected in data
-    data["settings"] = dict(entry.options)
+    settings = copy.deepcopy(dict(entry.options))
+    settings.setdefault("overdue_days", DEFAULT_OVERDUE_DAYS)
+    settings.setdefault("enable_interval_suggestions", DEFAULT_ENABLE_INTERVAL_SUGGESTIONS)
+    settings.setdefault("interval_deviation_threshold", DEFAULT_INTERVAL_DEVIATION_THRESHOLD)
+    settings.setdefault("enable_points_suggestions", DEFAULT_ENABLE_POINTS_SUGGESTIONS)
+    settings.setdefault("points_deviation_threshold", DEFAULT_POINTS_DEVIATION_THRESHOLD)
+    settings.setdefault("enable_assignees_suggestions", DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS)
+    settings.setdefault("assignees_deviation_threshold", DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD)
+    settings.setdefault("ignored_deviations", {})
+    data["settings"] = settings
 
     # Dangling file cleanup
     dirty = False

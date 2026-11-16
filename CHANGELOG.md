@@ -1,5 +1,10 @@
 # Changelog
 
+## [Next]
+
+### 🚀 New Features
+- **Adaptive Task Learning & Suggestions (Interval, Points & Assignees):** Displays recommendation banners in the task edit popup between title and navigation tabs when the actual historical completion interval, awarded points, or assignees deviate from the configured values. Fully responsive with mobile-optimized stacked layout to avoid text squishing and button overflow.
+
 ## [2.0.1]
 
 ### 🐛 Bug Fixes

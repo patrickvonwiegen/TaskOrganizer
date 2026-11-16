@@ -24,7 +24,22 @@ class TaskOrganizerSettings extends HTMLElement {
     this._themeView = 'light';
 
     // Global properties
-    this.settings = { color_done: '#4CAF50', color_due: '#FFC107', color_overdue: '#F44336', color_in_progress: '#2196F3', color_paused: '#9E9E9E', overdue_days: 5, full_points_distribution: false };
+    this.settings = {
+      color_done: '#4CAF50',
+      color_due: '#FFC107',
+      color_overdue: '#F44336',
+      color_in_progress: '#2196F3',
+      color_paused: '#9E9E9E',
+      overdue_days: 5,
+      full_points_distribution: false,
+      enable_interval_suggestions: true,
+      interval_deviation_threshold: 20,
+      enable_points_suggestions: true,
+      points_deviation_threshold: 20,
+      enable_assignees_suggestions: true,
+      assignees_deviation_threshold: 50,
+      ignored_deviations: {}
+    };
     this.tasks = {};
     this.users = {};
     this.templates = {};
@@ -38,6 +53,7 @@ class TaskOrganizerSettings extends HTMLElement {
     this._advancedOpen = false;
     this._ieOpen = false;
     this._behaviorOpen = false;
+    this._suggestionsOpen = false;
     this._templatesOpen = false;
     this._templateModalOpen = false;
     this._importModalOpen = false;
@@ -277,11 +293,48 @@ class TaskOrganizerSettings extends HTMLElement {
       ...this.settings,
       overdue_days: parseInt(this.shadowRoot.getElementById('num-overdue').value),
       full_points_distribution: this.shadowRoot.getElementById('full-points-toggle') ? this.shadowRoot.getElementById('full-points-toggle').checked : false,
+      enable_interval_suggestions: this.shadowRoot.getElementById('cb-enable-interval-suggestions') ? this.shadowRoot.getElementById('cb-enable-interval-suggestions').checked : (this.settings.enable_interval_suggestions !== false),
+      interval_deviation_threshold: parseInt(this.shadowRoot.getElementById('num-interval-threshold')?.value) || 20,
+      enable_points_suggestions: this.shadowRoot.getElementById('cb-enable-points-suggestions') ? this.shadowRoot.getElementById('cb-enable-points-suggestions').checked : (this.settings.enable_points_suggestions !== false),
+      points_deviation_threshold: parseInt(this.shadowRoot.getElementById('num-points-threshold')?.value) || 20,
+      enable_assignees_suggestions: this.shadowRoot.getElementById('cb-enable-assignees-suggestions') ? this.shadowRoot.getElementById('cb-enable-assignees-suggestions').checked : (this.settings.enable_assignees_suggestions !== false),
+      assignees_deviation_threshold: parseInt(this.shadowRoot.getElementById('num-assignees-threshold')?.value) || 50,
       point_goals: pointGoals
     };
 
     this._hass.callWS({ type: 'task_organizer/update_settings', settings: newSettings }).then(() => {
       alert(this.localize('success'));
+      this._fetchData();
+    });
+  }
+
+  /**
+   * Resets ignored task deviations of a given type ('interval', 'points', 'assignees', or all if null).
+   * @param {string|null} type - The deviation type to reset.
+   */
+  _resetIgnoredDeviations(type = null) {
+    if (!this.settings.ignored_deviations) {
+      this.settings.ignored_deviations = {};
+    }
+    if (type) {
+      Object.keys(this.settings.ignored_deviations).forEach(taskId => {
+        if (this.settings.ignored_deviations[taskId]) {
+          delete this.settings.ignored_deviations[taskId][type];
+        }
+      });
+    } else {
+      this.settings.ignored_deviations = {};
+    }
+
+    this._hass.callWS({
+      type: 'task_organizer/update_settings',
+      settings: { ...this.settings, ignored_deviations: this.settings.ignored_deviations }
+    }).then(() => {
+      let toastMsg = this.localize('reset_ignored_deviations_success');
+      if (type === 'interval') toastMsg = this.localize('reset_ignored_interval_success');
+      else if (type === 'points') toastMsg = this.localize('reset_ignored_points_success');
+      else if (type === 'assignees') toastMsg = this.localize('reset_ignored_assignees_success');
+      alert(toastMsg);
       this._fetchData();
     });
   }
@@ -343,6 +396,9 @@ class TaskOrganizerSettings extends HTMLElement {
 
     const id = target.id;
     if (id === 'btn-save') this._saveSettings();
+    else if (id === 'btn-reset-ignored-interval') this._resetIgnoredDeviations('interval');
+    else if (id === 'btn-reset-ignored-points') this._resetIgnoredDeviations('points');
+    else if (id === 'btn-reset-ignored-assignees') this._resetIgnoredDeviations('assignees');
     else if (id === 'theme-toggle') {
       this._themeView = target.checked ? 'dark' : 'light';
       this._render();
@@ -360,6 +416,7 @@ class TaskOrganizerSettings extends HTMLElement {
     else if (id === 'color-toggle') { this._colorOpen = !this._colorOpen; this._render(); }
     else if (id === 'overdue-toggle') { this._overdueOpen = !this._overdueOpen; this._render(); }
     else if (id === 'behavior-toggle') { this._behaviorOpen = !this._behaviorOpen; this._render(); }
+    else if (id === 'suggestions-toggle') { this._suggestionsOpen = !this._suggestionsOpen; this._render(); }
     else if (id === 'ie-toggle') { this._ieOpen = !this._ieOpen; this._render(); }
     else if (id === 'templates-toggle') { this._templatesOpen = !this._templatesOpen; this._render(); }
     else if (id === 'adv-toggle') { this._advancedOpen = !this._advancedOpen; this._render(); }
@@ -884,6 +941,76 @@ class TaskOrganizerSettings extends HTMLElement {
               <div style="display: flex; justify-content: space-between; align-items: center;">
                 <span style="font-size: 14px; color: var(--primary-text-color);">${this.localize('full_points_distribution')}</span>
                 <ha-switch id="full-points-toggle" ${this.settings.full_points_distribution === true ? 'checked' : ''}></ha-switch>
+              </div>
+            </div>
+          </div>
+        </div>
+        
+        <div class="section-card">
+          <div class="section-header" id="suggestions-toggle">
+            <div class="section-title">
+              <ha-icon icon="${this._suggestionsOpen ? 'mdi:chevron-up' : 'mdi:chevron-right'}"></ha-icon>
+              <span>${this.localize('suggestions')}</span>
+            </div>
+          </div>
+          <div class="section-content ${this._suggestionsOpen ? 'open' : ''}">
+            <div style="display: flex; flex-direction: column; gap: 16px; margin-top: 8px;">
+              <!-- Interval Suggestions -->
+              <div style="display: flex; flex-direction: column; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span style="font-size: 14px; font-weight: 500; color: var(--primary-text-color);">${this.localize('interval_suggestions')}</span>
+                  ${renderCheckbox({ id: 'cb-enable-interval-suggestions', checked: this.settings.enable_interval_suggestions !== false })}
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <div style="display: flex; align-items: center; gap: 6px;">
+                    <span style="font-size: 13px; color: var(--secondary-text-color);">${this.localize('deviation_from')}</span>
+                    <input type="number" id="num-interval-threshold" min="1" max="500" value="${this.settings.interval_deviation_threshold !== undefined ? this.settings.interval_deviation_threshold : 20}">
+                    <span style="font-size: 13px; color: var(--secondary-text-color);">%</span>
+                  </div>
+                  <ha-button appearance="plain" size="small" id="btn-reset-ignored-interval" title="${this.localize('reset_ignored_interval')}">
+                    ${this.localize('reset_ignored')}
+                  </ha-button>
+                </div>
+              </div>
+
+              <div style="border-top: 1px solid var(--divider-color); margin: 4px 0;"></div>
+
+              <!-- Points Suggestions -->
+              <div style="display: flex; flex-direction: column; gap: 8px; ${this.settings.full_points_distribution === true ? 'opacity: 0.5;' : ''}">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span style="font-size: 14px; font-weight: 500; color: var(--primary-text-color);">${this.localize('points_suggestions')}</span>
+                  ${renderCheckbox({ id: 'cb-enable-points-suggestions', checked: this.settings.enable_points_suggestions !== false })}
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <div style="display: flex; align-items: center; gap: 6px;">
+                    <span style="font-size: 13px; color: var(--secondary-text-color);">${this.localize('deviation_from')}</span>
+                    <input type="number" id="num-points-threshold" min="1" max="500" value="${this.settings.points_deviation_threshold !== undefined ? this.settings.points_deviation_threshold : 20}">
+                    <span style="font-size: 13px; color: var(--secondary-text-color);">%</span>
+                  </div>
+                  <ha-button appearance="plain" size="small" id="btn-reset-ignored-points" title="${this.localize('reset_ignored_points')}">
+                    ${this.localize('reset_ignored')}
+                  </ha-button>
+                </div>
+              </div>
+
+              <div style="border-top: 1px solid var(--divider-color); margin: 4px 0;"></div>
+
+              <!-- Assignees Suggestions -->
+              <div style="display: flex; flex-direction: column; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span style="font-size: 14px; font-weight: 500; color: var(--primary-text-color);">${this.localize('assignees_suggestions')}</span>
+                  ${renderCheckbox({ id: 'cb-enable-assignees-suggestions', checked: this.settings.enable_assignees_suggestions !== false })}
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <div style="display: flex; align-items: center; gap: 6px;">
+                    <span style="font-size: 13px; color: var(--secondary-text-color);">${this.localize('deviation_from')}</span>
+                    <input type="number" id="num-assignees-threshold" min="1" max="100" value="${this.settings.assignees_deviation_threshold !== undefined ? this.settings.assignees_deviation_threshold : 50}">
+                    <span style="font-size: 13px; color: var(--secondary-text-color);">%</span>
+                  </div>
+                  <ha-button appearance="plain" size="small" id="btn-reset-ignored-assignees" title="${this.localize('reset_ignored_assignees')}">
+                    ${this.localize('reset_ignored')}
+                  </ha-button>
+                </div>
               </div>
             </div>
           </div>

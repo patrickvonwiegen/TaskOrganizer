@@ -33,8 +33,11 @@ class TaskOrganizerKanban extends HTMLElement {
     this._dataLoaded = false; 
     this._skeletonBuilt = false;
     this._unsubEvents = null;
+    this.history = [];
 
     this.addEventListener('task-saved', (e) => this._onTaskSaved(e));
+    this.addEventListener('ignore-deviation', (e) => this._onIgnoreDeviation(e));
+    this.addEventListener('reset-task-ignored-deviations', (e) => this._onResetTaskIgnoredDeviations(e));
     this.addEventListener('task-deleted', (e) => this._deleteTask(e.detail.taskId, e.detail.confirmed));
     this.addEventListener('proceed-to-assignee', (e) => this._proceedToAssigneeCheck(e.detail.taskId));
     this.addEventListener('subtasks-saved', (e) => this._fetchData());
@@ -136,6 +139,7 @@ class TaskOrganizerKanban extends HTMLElement {
     this._hass.callWS({ type: 'task_organizer/get_data' }).then((data) => {
       this.tasks = data.tasks || {};
       this.templates = data.templates || {};
+      this.history = data.history || [];
       if (data.settings) {
           this.settings = { ...this.settings, ...data.settings };
       }
@@ -156,6 +160,38 @@ class TaskOrganizerKanban extends HTMLElement {
     }).catch(err => {
         console.error("TaskOrganizer: Error saving", err);
         this._showToast("Error: " + (err.message || "Unknown error"));
+    });
+  }
+
+  /**
+   * Handles ignoring a task learning deviation recommendation.
+   * @param {CustomEvent} e - The custom event containing taskId and type.
+   */
+  _onIgnoreDeviation(e) {
+    const { taskId, type } = e.detail;
+    if (!this.settings) this.settings = {};
+    if (!this.settings.ignored_deviations) this.settings.ignored_deviations = {};
+    if (!this.settings.ignored_deviations[taskId]) this.settings.ignored_deviations[taskId] = {};
+    this.settings.ignored_deviations[taskId][type] = true;
+
+    this._hass.callWS({
+      type: 'task_organizer/update_settings',
+      settings: { ignored_deviations: { ...this.settings.ignored_deviations } }
+    });
+  }
+
+  /**
+   * Handles restoring ignored learning suggestions for a specific task.
+   * @param {CustomEvent} e - The custom event containing taskId.
+   */
+  _onResetTaskIgnoredDeviations(e) {
+    const { taskId } = e.detail;
+    if (!this.settings) this.settings = {};
+    if (!this.settings.ignored_deviations) this.settings.ignored_deviations = {};
+    delete this.settings.ignored_deviations[taskId];
+    this._hass.callWS({
+      type: 'task_organizer/update_settings',
+      settings: { ignored_deviations: { ...this.settings.ignored_deviations } }
     });
   }
 
@@ -457,7 +493,7 @@ class TaskOrganizerKanban extends HTMLElement {
         
         if (this._config?.show_add !== false) {
             this.shadowRoot.getElementById('btn-add-task').addEventListener('click', () => {
-                this.shadowRoot.getElementById('modal-task').open(null, null, this.templates, this.users, this._hass);
+                this.shadowRoot.getElementById('modal-task').open(null, null, this.templates, this.users, this._hass, this.settings, this.history);
             });
         }
         
@@ -786,7 +822,7 @@ class TaskOrganizerKanban extends HTMLElement {
     this.shadowRoot.querySelectorAll('.btn-edit').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const taskId = e.currentTarget.dataset.id;
-            this.shadowRoot.getElementById('modal-task').open(taskId, this.tasks[taskId], this.templates, this.users, this._hass);
+            this.shadowRoot.getElementById('modal-task').open(taskId, this.tasks[taskId], this.templates, this.users, this._hass, this.settings, this.history);
         });
     });
     this.shadowRoot.querySelectorAll('.btn-delete').forEach(btn => {
