@@ -199,6 +199,27 @@ def _get_user_id(hass: HomeAssistant, target: str) -> str | None:
     return target
 
 
+def _parse_to_date(val):
+    """
+    Parse a datetime or date string into a datetime.date object.
+
+    If the string is timezone-aware, converts to local time first before extracting the date.
+    :param val: The string or datetime to parse.
+    :return: A datetime.date object, or None if parsing fails.
+    """
+    if not val:
+        return None
+    try:
+        dt = dt_util.parse_datetime(str(val))
+        if dt:
+            if dt.tzinfo is not None:
+                return dt_util.as_local(dt).date()
+            return dt.date()
+        return datetime.fromisoformat(str(val)).date()
+    except (ValueError, TypeError):
+        return None
+
+
 def _fire_leaderboard_event_if_changed(hass: HomeAssistant, old_points: dict, new_points: dict):
     """
     Compares the old and new points. Fires an event if the top 3 user order changes.
@@ -499,7 +520,13 @@ async def ws_edit_task(hass: HomeAssistant, connection: websocket_api.ActiveConn
             task_ref[key] = msg[key]
 
     if msg.get("custom_due_date"):
-        task_ref["due_date"] = dt_util.as_utc(dt_util.parse_datetime(msg["custom_due_date"])).isoformat()
+        old_due_date = _parse_to_date(original_task.get("due_date"))
+        new_due_date = _parse_to_date(msg["custom_due_date"])
+        if old_due_date != new_due_date:
+            try:
+                task_ref["due_date"] = datetime.fromisoformat(msg["custom_due_date"]).isoformat()
+            except (ValueError, TypeError):
+                task_ref["due_date"] = dt_util.as_utc(dt_util.parse_datetime(msg["custom_due_date"])).isoformat()
         
     if "paused_until" in msg:
         task_ref["paused_until"] = msg["paused_until"]
@@ -516,6 +543,13 @@ async def ws_edit_task(hass: HomeAssistant, connection: websocket_api.ActiveConn
         if old_val in (None, "", []) and new_val in (None, "", []):
             return True
         
+        # Compare due_date by calendar date
+        if k_name == "due_date":
+            old_date = _parse_to_date(old_val)
+            new_date = _parse_to_date(new_val)
+            if old_date is not None and new_date is not None and old_date == new_date:
+                return True
+
         # Normalize images for comparison (string vs dict)
         if k_name == "images" and isinstance(old_val, list) and isinstance(new_val, list):
             def _normalize_img(img):
@@ -535,7 +569,15 @@ async def ws_edit_task(hass: HomeAssistant, connection: websocket_api.ActiveConn
                 today_str = dt_util.now().strftime("%Y-%m-%d")
                 if isinstance(old_v, str) and old_v[:10] < today_str:
                     continue
-            changed_keys[k] = {"old": old_v, "new": v}
+            if k == "due_date":
+                old_d = _parse_to_date(old_v)
+                new_d = _parse_to_date(v)
+                changed_keys[k] = {
+                    "old": old_d.isoformat() if old_d else old_v,
+                    "new": new_d.isoformat() if new_d else v,
+                }
+            else:
+                changed_keys[k] = {"old": old_v, "new": v}
 
     if changed_keys:
         await _log_audit_event(hass, task_id, "edited", user_id=connection.user.id, details={"changes": changed_keys})

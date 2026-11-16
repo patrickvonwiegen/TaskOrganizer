@@ -1,9 +1,12 @@
 # Changelog
 
-## [Next]
+## [2.1.0]
 
 ### 🚀 New Features
 - **Adaptive Task Learning & Suggestions (Interval, Points & Assignees):** Displays recommendation banners in the task edit popup between title and navigation tabs when the actual historical completion interval, awarded points, or assignees deviate from the configured values. Fully responsive with mobile-optimized stacked layout to avoid text squishing and button overflow.
+
+### 🐛 Bug Fixes
+- **Due Date Change Detection & Timezone Handling:** Fixed an issue where editing and saving a task without modifying its properties incorrectly logged a due date change in the audit history. Due dates are now compared by their calendar date, preventing false change detections and unwanted date shifting caused by time and timezone offsets.
 
 ## [2.0.1]
 
