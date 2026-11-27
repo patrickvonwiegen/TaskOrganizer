@@ -115,6 +115,19 @@ class TaskOrganizerCard extends HTMLElement {
   }
 
   /**
+   * Checks whether a filter name matches approval tasks.
+   * @param {string} filterName - The name of the filter to test.
+   * @returns {boolean} True if the filter targets approval tasks.
+   */
+  _isApprovalFilter(filterName) {
+    const f = (filterName || '').toLowerCase().trim();
+    return f === 'approvements' || f === 'approvement' ||
+           f === 'approvals' || f === 'approval' ||
+           f === 'zustimmungen' || f === 'zustimmung' ||
+           f === 'pending_approval';
+  }
+
+  /**
    * Returns the editor element for GUI configuration.
    * @returns {HTMLElement}
    */
@@ -191,6 +204,19 @@ class TaskOrganizerCard extends HTMLElement {
   }
 
   /**
+   * Checks whether the currently logged-in user is configured in Kids Mode.
+   * @returns {boolean} True if the user is in Kids Mode.
+   */
+  _isKid() {
+    const currentUserId = this._hass?.user?.id;
+    if (!currentUserId) return false;
+    const settings = (this.settings && Object.keys(this.settings).length > 0)
+      ? this.settings
+      : (this._hass?.states?.['sensor.task_organizer_settings']?.attributes || {});
+    return settings?.kids_mode?.[currentUserId] === true;
+  }
+
+  /**
    * Maps Home Assistant 'person' entities to the local users object.
    */
   _mapUsers() {
@@ -234,6 +260,7 @@ class TaskOrganizerCard extends HTMLElement {
             el.classList.contains('suggestion-item') ||
             el.classList.contains('subtask-check') ||
             el.classList.contains('sub-complete-check') ||
+            el.classList.contains('btn-select-approver') ||
             el.classList.contains('dist-btn')))
     );
     
@@ -241,8 +268,15 @@ class TaskOrganizerCard extends HTMLElement {
     
     ev.stopPropagation();
     const taskId = target.dataset?.id;
+    const isKid = this._isKid();
 
-    if (target.id === 'btn-add-task') this.shadowRoot.getElementById('modal-task').open(null, null, this.templates, this.users, this._hass, this.settings, this.history);
+    if (target.id === 'btn-add-task') {
+        if (isKid) {
+            this._showToast(this.localize('kids_mode_task_edit_blocked'));
+            return;
+        }
+        this.shadowRoot.getElementById('modal-task').open(null, null, this.templates, this.users, this._hass, this.settings, this.history);
+    }
     else if (target.id === 'btn-search-toggle') {
         this._searchVisible = !this._searchVisible;
         if (!this._searchVisible) {
@@ -263,9 +297,38 @@ class TaskOrganizerCard extends HTMLElement {
         this._renderTaskList();
     } 
     else if (target.classList?.contains('btn-complete')) this._checkCompleteAction(taskId);
-    else if (target.classList?.contains('btn-edit')) this.shadowRoot.getElementById('modal-task').open(taskId, this.tasks[taskId], this.templates, this.users, this._hass, this.settings, this.history);
-    else if (target.classList?.contains('btn-delete')) this._deleteTask(taskId);
-    else if (target.classList?.contains('suggestion-item')) this._applyTemplate(target.dataset.id);
+    else if (target.classList?.contains('btn-approve')) this._approveTask(taskId);
+    else if (target.classList?.contains('btn-reject')) this._rejectTask(taskId);
+    else if (target.id === 'btn-close-approval-modal') this._closeApprovalModal();
+    else if (target.classList?.contains('btn-select-approver')) {
+        if (isKid) return;
+        const uid = target.dataset.uid;
+        if (this._approvalModalTaskId && uid) {
+            this._sendApproveTaskWS(this._approvalModalTaskId, uid);
+            this._closeApprovalModal();
+        }
+    }
+    else if (target.classList?.contains('btn-edit')) {
+        if (isKid) {
+            this._showToast(this.localize('kids_mode_task_edit_blocked'));
+            return;
+        }
+        this.shadowRoot.getElementById('modal-task').open(taskId, this.tasks[taskId], this.templates, this.users, this._hass, this.settings, this.history);
+    }
+    else if (target.classList?.contains('btn-delete')) {
+        if (isKid) {
+            this._showToast(this.localize('kids_mode_task_edit_blocked'));
+            return;
+        }
+        this._deleteTask(taskId);
+    }
+    else if (target.classList?.contains('suggestion-item')) {
+        if (isKid) {
+            this._showToast(this.localize('kids_mode_task_edit_blocked'));
+            return;
+        }
+        this._applyTemplate(target.dataset.id);
+    }
     else if (target.id === 'btn-prev-page') {
         this.currentPage = Math.max(1, this.currentPage - 1);
         this._renderTaskList();
@@ -407,9 +470,13 @@ class TaskOrganizerCard extends HTMLElement {
     this._hass.callWS({
         type: 'task_organizer/complete_task',
         task_id: taskId,
-        user_id: userId
-    }).then(() => {
+        completed_by: [userId]
+    }).then((res) => {
         this._fetchData();
+        if (res && res.pending_approval) {
+            this._showToast(this.localize('approval_submitted_toast'));
+            return;
+        }
         this._showToast(this.localize('done'));
         if (this.settings.show_completion_animation !== false && task) {
           const earned = task.complexity || task.points || 1;
@@ -900,8 +967,12 @@ class TaskOrganizerCard extends HTMLElement {
       payload.points_distribution = pointsDistribution; 
     }
     this._hass.callWS(payload)
-      .then(() => {
+      .then((res) => {
         this._fetchData();
+        if (res && res.pending_approval) {
+          this._showToast(this.localize('approval_submitted_toast'));
+          return;
+        }
         this._showToast(this.localize('done'));
         if (this.settings.show_completion_animation !== false && task) {
           const currentUserId = this._hass?.user?.id;
@@ -993,12 +1064,185 @@ class TaskOrganizerCard extends HTMLElement {
    * @param {boolean} [confirmed=false] - Whether the deletion has already been confirmed.
    */
   _deleteTask(taskId, confirmed = false) { 
+      const isKid = this._isKid();
+      if (isKid) {
+          this._showToast(this.localize('kids_mode_task_edit_blocked'));
+          return;
+      }
       if (confirmed || confirm(this.localize('confirm_delete'))) { 
           this._hass.callWS({ type: 'task_organizer/delete_task', task_id: taskId }).then(() => { 
               this._showToast(this.localize('deleted')); 
               this._fetchData(); 
           }); 
       } 
+  }
+
+  /**
+   * Initiates the approval flow for a task completed by a kid.
+   * Adults can approve directly; if multiple adults exist, a selection dialog is presented.
+   * @param {string} taskId - The ID of the task to approve.
+   */
+  _approveTask(taskId) {
+    if (this._isKid()) {
+      this._showToast(this.localize('only_adults_can_approve'));
+      return;
+    }
+    const currentUserId = this._hass.user?.id;
+    const kidsMode = (this.settings && this.settings.kids_mode) || this._hass?.states?.['sensor.task_organizer_settings']?.attributes?.kids_mode || {};
+
+    const adultUserIds = Object.keys(this.users || {}).filter(uid => kidsMode[uid] !== true);
+    if (adultUserIds.includes(currentUserId)) {
+      this._sendApproveTaskWS(taskId, currentUserId);
+    } else if (adultUserIds.length === 1) {
+      this._sendApproveTaskWS(taskId, adultUserIds[0]);
+    } else if (adultUserIds.length > 1) {
+      this._openApprovalModal(taskId);
+    } else {
+      this._sendApproveTaskWS(taskId, currentUserId);
+    }
+  }
+
+  /**
+   * Sends the websocket command to approve and finalize a task.
+   * @param {string} taskId - The ID of the task to approve.
+   * @param {string} approverId - The user ID of the adult approving the task.
+   */
+  _sendApproveTaskWS(taskId, approverId) {
+    this._hass.callWS({
+      type: 'task_organizer/approve_task',
+      task_id: taskId,
+      approver_id: approverId
+    })
+    .then(() => {
+      this._showToast(this.localize('task_approved_toast'));
+      this._fetchData();
+    })
+    .catch(err => {
+      console.error("TaskOrganizer: Error approving task", err);
+      this._showToast("Fehler: " + (err.message || err));
+    });
+  }
+
+  /**
+   * Rejects a pending task completion request after confirmation.
+   * @param {string} taskId - The ID of the task to reject.
+   */
+  _rejectTask(taskId) {
+    const isKid = this._isKid();
+    const confirmMsg = isKid 
+      ? (this.localize('confirm_cancel_approval_request') || this.localize('confirm_reject_task'))
+      : this.localize('confirm_reject_task');
+
+    if (confirm(confirmMsg)) {
+      this._hass.callWS({
+        type: 'task_organizer/reject_task',
+        task_id: taskId
+      })
+      .then(() => {
+        const toastMsg = isKid
+          ? (this.localize('approval_cancelled_toast') || this.localize('task_rejected_toast'))
+          : this.localize('task_rejected_toast');
+        this._showToast(toastMsg);
+        this._fetchData();
+      })
+      .catch(err => {
+        console.error("TaskOrganizer: Error rejecting task", err);
+        this._showToast("Fehler: " + (err.message || err));
+      });
+    }
+  }
+
+  /**
+   * Opens the adult approver selection modal when multiple adults exist.
+   * @param {string} taskId - The ID of the task to approve.
+   */
+  _openApprovalModal(taskId) {
+    this._approvalModalTaskId = taskId;
+    const modal = this.shadowRoot.getElementById('approval-modal');
+    const container = this.shadowRoot.getElementById('approval-adults-list');
+    if (!modal || !container) return;
+    const kidsMode = this.settings?.kids_mode || {};
+    const adultUserIds = Object.keys(this.users || {}).filter(uid => kidsMode[uid] !== true);
+
+    container.innerHTML = adultUserIds.map(uid => `
+      <ha-button class="btn-select-approver" data-uid="${uid}" style="width: 100%;">
+        ${this.users[uid] || uid}
+      </ha-button>
+    `).join('');
+    modal.classList.add('open');
+  }
+
+  /**
+   * Closes the adult approver selection modal.
+   */
+  _closeApprovalModal() {
+    const modal = this.shadowRoot.getElementById('approval-modal');
+    if (modal) modal.classList.remove('open');
+    this._approvalModalTaskId = null;
+  }
+
+  /**
+   * Renders a task that is waiting for adult approval at the top of the list.
+   * @param {Object} task - The task object.
+   * @returns {string} - The HTML string for the approval task card.
+   */
+  _renderApprovalTaskItem(task) {
+    const isKid = this._isKid();
+    const approval = task.pending_approval || {};
+    const completedBy = approval.completed_by || [];
+    const kidsNames = completedBy.map(uid => this.users[uid] || this.localize('unknown')).join(', ');
+    
+    let areaName = task.area || "";
+    if (task.area && this._hass.areas && this._hass.areas[task.area]) {
+      areaName = this._hass.areas[task.area].name;
+    }
+
+    let subtaskTooltip = "";
+    if (task.subtasks && task.subtasks.length > 0) {
+      const subtaskList = task.subtasks.map(st => `${st.done ? '✓' : '○'} ${st.title}`).join('&#10;');
+      subtaskTooltip = `${this.localize('subtasks')}:&#10;${subtaskList}`;
+    }
+    const descTooltip = task.description ? task.description.replace(/"/g, '&quot;') : "";
+    
+    const isDarkMode = this._hass && this._hass.themes && this._hass.themes.darkMode;
+    const themeSuffix = isDarkMode ? 'dark' : 'light';
+    const configColorInProgress = this.settings[`color_in_progress_${themeSuffix}`] || this.settings.color_in_progress || 'var(--info-color, #2196f3)';
+    const transpInProgress = this.settings[`transparency_in_progress_${themeSuffix}`] !== undefined ? this.settings[`transparency_in_progress_${themeSuffix}`] : 8;
+    const hoverTransparency = Math.min(100, transpInProgress + 7);
+    const itemStyle = `--status-color: ${configColorInProgress}; --status-transparency: ${100 - transpInProgress}%; --status-transparency-hover: ${100 - hoverTransparency}%;`;
+
+    return `
+      <div class="task-item task-item-approval" style="${itemStyle}">
+        <div class="task-info">
+          <ha-icon icon="${task.icon || 'mdi:broom'}" style="flex-shrink: 0;"></ha-icon>
+          <div class="task-text">
+            <div class="task-title">
+              <span ${descTooltip ? `title="${descTooltip}"` : 'style="cursor: default;"'}>${task.name}</span>
+              ${task.subtasks?.length > 0 ? `<ha-icon icon="mdi:book-multiple-outline" style="--mdc-icon-size: 14px; flex-shrink: 0; opacity: 0.7;" title="${subtaskTooltip}"></ha-icon>` : ''}
+              ${task.interval === 0 ? `<ha-icon icon="mdi:numeric-1-circle-outline" style="--mdc-icon-size: 14px; flex-shrink: 0; opacity: 0.7;" title="${this.localize('onetime')}"></ha-icon>` : ''}
+              ${task.images?.length > 0 ? `<ha-icon icon="mdi:paperclip" style="--mdc-icon-size: 14px; flex-shrink: 0; opacity: 0.7;" title="Task beinhaltet ${task.images.length} Datei${task.images.length !== 1 ? 'en' : ''}"></ha-icon>` : ''}
+            </div>
+            <div class="task-meta">
+              <span class="approval-badge">
+                <ha-icon icon="mdi:clock-alert-outline" style="--mdc-icon-size: 13px;"></ha-icon>
+                ${this.localize('approval_needed')}
+              </span>
+              ${kidsNames ? kidsNames + ' • ' : ''}${task.complexity || task.points || 1} ${this.localize('points')}${areaName ? ' • ' + areaName : ''}
+            </div>
+          </div>
+        </div>
+        <div class="actions">
+          ${!isKid ? `
+            <button class="action-btn btn-approve" data-id="${task.id}" title="${this.localize('approve_task')}">
+              <ha-icon icon="mdi:check"></ha-icon>
+            </button>
+          ` : ''}
+          <button class="action-btn btn-reject" data-id="${task.id}" title="${isKid ? (this.localize('cancel_approval_request') || this.localize('cancel')) : this.localize('reject_task')}">
+            <ha-icon icon="mdi:close"></ha-icon>
+          </button>
+        </div>
+      </div>
+    `;
   }
 
   /**
@@ -1633,8 +1877,31 @@ class TaskOrganizerCard extends HTMLElement {
           .action-btn { background: transparent; border: none; padding: 8px; border-radius: 50%; cursor: pointer; color: var(--secondary-text-color); transition: background-color 0.2s, color 0.2s; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; }
           .action-btn:hover { background-color: var(--secondary-background-color); color: var(--primary-text-color); }
           .btn-complete { color: var(--success-color, #4CAF50); } 
+          .btn-approve { color: var(--success-color, #4CAF50); }
+          .btn-reject { color: var(--error-color, #F44336); }
           .btn-edit { color: var(--info-color, #2196F3); } 
           .btn-delete { color: var(--error-color, #F44336); } 
+          .task-item-approval {
+            border: 1px solid var(--divider-color) !important;
+            border-left: 1px solid var(--divider-color) !important;
+            background-color: color-mix(in srgb, var(--status-color, var(--info-color, #2196f3)), transparent var(--status-transparency, 92%)) !important;
+          }
+          .task-item-approval:hover {
+            background-color: color-mix(in srgb, var(--status-color, var(--info-color, #2196f3)), transparent var(--status-transparency-hover, 85%)) !important;
+          }
+          .approval-badge {
+            background: color-mix(in srgb, var(--info-color, #2196f3), transparent 82%);
+            color: var(--info-color, #1976d2);
+            font-size: 11px;
+            font-weight: 600;
+            padding: 2px 8px;
+            border-radius: 12px;
+            margin-right: 6px;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            vertical-align: middle;
+          } 
           
           .pagination { display: flex; justify-content: space-between; align-items: center; margin-top: 15px; }
           
@@ -1707,10 +1974,11 @@ class TaskOrganizerCard extends HTMLElement {
    * Builds the basic HTML skeleton of the card.
    */
   _buildSkeleton() {
+    const isKid = this._isKid();
     const displayTitle = this._config.title || this.localize('title');
     const showSearch = this._config.show_search !== false; 
-    const showAdd = this._config.show_add !== false; 
-    const showEdit = this._config.show_edit !== false; 
+    const showAdd = !isKid && (this._config.show_add !== false); 
+    const showEdit = !isKid && (this._config.show_edit !== false); 
 
     let html = this._getStyles();
     html += `
@@ -1734,7 +2002,15 @@ class TaskOrganizerCard extends HTMLElement {
 
         <div id="task-list-wrapper"></div>
 
-                <task-organizer-choice-modal id="modal-choice"></task-organizer-choice-modal>
+        <div id="approval-modal" class="modal">
+          <div class="modal-content" style="max-width: 400px; text-align: center;">
+            <h3 style="margin-top: 0; margin-bottom: 12px;">${this.localize('who_is_approving')}</h3>
+            <div id="approval-adults-list" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;"></div>
+            <ha-button id="btn-close-approval-modal">${this.localize('cancel')}</ha-button>
+          </div>
+        </div>
+
+        <task-organizer-choice-modal id="modal-choice"></task-organizer-choice-modal>
         <task-organizer-subtask-modal id="modal-subtask"></task-organizer-subtask-modal>
         <task-organizer-task-modal id="modal-task"></task-organizer-task-modal>
         <task-organizer-celebration-modal id="modal-celebration"></task-organizer-celebration-modal>
@@ -2004,14 +2280,66 @@ class TaskOrganizerCard extends HTMLElement {
     const sortBy = this._config.sort_by || 'due_date';
     const sortOrder = this._config.sort_order || 'default';
     const itemsPerPage = this._config.items_per_page;
-    const showDelete = this._config.show_delete !== false;
-    const showEdit = this._config.show_edit !== false;
 
     const nowForSort = new Date(); 
     nowForSort.setHours(0,0,0,0);
     const currentUserId = this._hass.user.id;
+    const isKid = this._isKid();
+    const showDelete = !isKid && (this._config.show_delete !== false);
+    const showEdit = !isKid && (this._config.show_edit !== false);
 
-    let taskArray = Object.values(this.tasks).filter(task => {
+    const addBtn = this.shadowRoot.getElementById('btn-add-task');
+    if (addBtn) {
+        addBtn.style.display = (isKid || this._config.show_add === false) ? 'none' : '';
+    }
+
+    const hasNegatedApprovalFilter = filters.some(f => f.startsWith('!') && this._isApprovalFilter(f.substring(1)));
+    const hasPositiveApprovalFilter = filters.some(f => !f.startsWith('!') && this._isApprovalFilter(f));
+
+    // Pending approval tasks:
+    // If negated (!approvements), do not show approvals.
+    // If positive (approvements), show only approvals (subject to other filters like room/search).
+    // Otherwise, show approvals pinned at top.
+    let pendingApprovalTasks = [];
+    if (!hasNegatedApprovalFilter) {
+      pendingApprovalTasks = Object.values(this.tasks).filter(task => {
+        if (!task.pending_approval) return false;
+
+        if (hasPositiveApprovalFilter) {
+          for (const f of filters) {
+            let negate = f.startsWith('!');
+            let filterName = negate ? f.substring(1) : f;
+            if (this._isApprovalFilter(filterName)) continue;
+
+            let match = false;
+            if (filterName === 'current_user') match = task.assignees && task.assignees.includes(currentUserId);
+            else if (filterName === 'assigned') match = task.assignees && task.assignees.length > 0;
+            else if (filterName.startsWith('room:')) {
+              const targetArea = this._normalize(filterName.substring(5));
+              match = (this._normalize(task.area) === targetArea);
+            } else {
+              match = true;
+            }
+            if (negate) match = !match;
+            if (!match) return false;
+          }
+        }
+
+        if (this._searchTerm) {
+          const term = this._searchTerm.toLowerCase();
+          const nameMatch = task.name?.toLowerCase().includes(term);
+          const descMatch = task.description?.toLowerCase().includes(term);
+          if (!nameMatch && !descMatch) return false;
+        }
+
+        return true;
+      });
+    }
+
+    let taskArray = [];
+    if (!hasPositiveApprovalFilter) {
+      taskArray = Object.values(this.tasks).filter(task => {
+        if (task.pending_approval) return false;
         const d = new Date(task.due_date); 
         d.setHours(0,0,0,0);
         
@@ -2039,6 +2367,7 @@ class TaskOrganizerCard extends HTMLElement {
         for (const f of filters) {
             let negate = f.startsWith('!');
             let filterName = negate ? f.substring(1) : f;
+            if (this._isApprovalFilter(filterName)) continue;
             let match = false;
 
             if (filterName === 'current_user') match = isCurrentUser;
@@ -2071,7 +2400,8 @@ class TaskOrganizerCard extends HTMLElement {
         }
         
         return true; 
-    });
+      });
+    }
     
     taskArray.sort((a, b) => {
       let aPaused = a.paused_until && new Date(a.paused_until) > nowForSort;
@@ -2107,17 +2437,34 @@ class TaskOrganizerCard extends HTMLElement {
     });
 
     let paginatedTasks = taskArray;
+    let paginatedApprovals = pendingApprovalTasks;
     let totalPages = 1;
 
-    if (itemsPerPage && itemsPerPage > 0) {
-      totalPages = Math.max(1, Math.ceil(taskArray.length / itemsPerPage));
-      if (this.currentPage > totalPages) this.currentPage = Math.max(1, totalPages);
-      
-      const startIndex = (this.currentPage - 1) * itemsPerPage;
-      paginatedTasks = taskArray.slice(startIndex, startIndex + itemsPerPage);
+    if (hasPositiveApprovalFilter) {
+      if (itemsPerPage && itemsPerPage > 0) {
+        totalPages = Math.max(1, Math.ceil(pendingApprovalTasks.length / itemsPerPage));
+        if (this.currentPage > totalPages) this.currentPage = Math.max(1, totalPages);
+        
+        const startIndex = (this.currentPage - 1) * itemsPerPage;
+        paginatedApprovals = pendingApprovalTasks.slice(startIndex, startIndex + itemsPerPage);
+      }
+    } else {
+      if (itemsPerPage && itemsPerPage > 0) {
+        totalPages = Math.max(1, Math.ceil(taskArray.length / itemsPerPage));
+        if (this.currentPage > totalPages) this.currentPage = Math.max(1, totalPages);
+        
+        const startIndex = (this.currentPage - 1) * itemsPerPage;
+        paginatedTasks = taskArray.slice(startIndex, startIndex + itemsPerPage);
+      }
     }
 
     let html = `<div class="task-list">`;
+
+    if (paginatedApprovals.length > 0) {
+      paginatedApprovals.forEach(task => {
+        html += this._renderApprovalTaskItem(task);
+      });
+    }
 
     paginatedTasks.forEach(task => {
       const d = new Date(task.due_date); 
@@ -2244,7 +2591,8 @@ class TaskOrganizerCard extends HTMLElement {
 
     html += `</div>`;
 
-    if (itemsPerPage && itemsPerPage > 0 && taskArray.length > itemsPerPage) {
+    const totalCount = hasPositiveApprovalFilter ? pendingApprovalTasks.length : taskArray.length;
+    if (itemsPerPage && itemsPerPage > 0 && totalCount > itemsPerPage) {
         html += `
             <div class="pagination">
                 <ha-button id="btn-prev-page" ${this.currentPage === 1 ? 'disabled' : ''}>${this.localize('prev')}</ha-button>
@@ -2311,7 +2659,7 @@ class TaskOrganizerCardEditor extends HTMLElement {
 
         <ha-input label="${this.localize('sort_by_lbl')}" placeholder="${this.localize('sort_by_placeholder')}" value="${this._config.sort_by || 'due_date'}" configValue="sort_by" style="width: 100%; margin-top: 16px;"></ha-input>
         <ha-input label="${this.localize('sort_order_lbl')}" placeholder="${this.localize('sort_order_placeholder')}" value="${this._config.sort_order || 'default'}" configValue="sort_order" style="width: 100%; margin-top: 8px;"></ha-input>
-        <ha-input label="${this.localize('filter_by_lbl')}" placeholder="${this.localize('filter_by_placeholder')}" value="${this._config.filter_by || ''}" configValue="filter_by" style="width: 100%; margin-top: 16px;"></ha-input>
+        <ha-input label="${this.localize('filter_by_lbl')}" placeholder="${this.localize('filter_by_placeholder')}" helper="${this.localize('filter_by_helper') || ''}" value="${this._config.filter_by || ''}" configValue="filter_by" style="width: 100%; margin-top: 16px;"></ha-input>
       </div>
       <style>
         .card-config ha-input, .card-config ha-select {

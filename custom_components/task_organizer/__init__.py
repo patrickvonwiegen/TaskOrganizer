@@ -31,6 +31,8 @@ from .const import (
     EVENT_REWARD_CREATED,
     EVENT_REWARD_REDEEMED,
     EVENT_REWARD_AVAILABLE,
+    EVENT_TASK_APPROVAL_REQUESTED,
+    EVENT_TASK_APPROVAL_RESOLVED,
     STORAGE_KEY,
     STORAGE_VERSION,
     STORAGE_KEY_AUDIT_LOG,
@@ -63,6 +65,8 @@ from .const import (
     WS_TYPE_DELETE_REWARD,
     WS_TYPE_REDEEM_REWARD,
     WS_TYPE_CANCEL_REWARD_REQUEST,
+    WS_TYPE_APPROVE_TASK,
+    WS_TYPE_REJECT_TASK,
     WS_TYPE_CLEAR_AUDIT_LOG,
     SERVICE_ADD_TASK,
     SERVICE_COMPLETE_TASK_BY_NAME,
@@ -79,6 +83,8 @@ from .const import (
     SERVICE_ADD_REWARD,
     SERVICE_EDIT_REWARD_BY_NAME,
     SERVICE_REMOVE_REWARD_BY_NAME,
+    SERVICE_APPROVE_TASK,
+    SERVICE_REJECT_TASK,
 )
 
 # Global logger for the integration
@@ -177,6 +183,7 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
     settings = copy.deepcopy(dict(entry.options))
     settings.setdefault("show_completion_animation", DEFAULT_SHOW_COMPLETION_ANIMATION)
     settings.setdefault("ignored_deviations", {})
+    settings.setdefault("kids_mode", {})
     hass.data[DOMAIN]["data"]["settings"] = settings
 
     hass.bus.async_fire(EVENT_TASK_UPDATED)
@@ -292,6 +299,21 @@ def _get_household_users(hass: HomeAssistant) -> list[str]:
     return sorted(list(users))
 
 
+def _is_kids_mode(hass: HomeAssistant, connection: websocket_api.ActiveConnection) -> bool:
+    """
+    Check if the calling connection user is configured in kids mode.
+    
+    :param hass: The Home Assistant instance.
+    :param connection: The active websocket connection.
+    :return: True if the user is in kids mode, False otherwise.
+    """
+    if not connection.user:
+        return False
+    data = hass.data.get(DOMAIN, {}).get("data", {})
+    kids_mode = data.get("settings", {}).get("kids_mode", {})
+    return kids_mode.get(connection.user.id) is True
+
+
 @websocket_api.websocket_command({vol.Required("type"): WS_TYPE_GET_DATA})
 @websocket_api.async_response
 async def ws_get_data(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
@@ -329,6 +351,7 @@ async def ws_get_data(hass: HomeAssistant, connection: websocket_api.ActiveConne
     settings.setdefault("assignees_deviation_threshold", DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD)
     settings.setdefault("show_completion_animation", DEFAULT_SHOW_COMPLETION_ANIMATION)
     settings.setdefault("ignored_deviations", {})
+    settings.setdefault("kids_mode", {})
     response_data["settings"] = settings
     response_data["audit_log"] = hass.data.get(DOMAIN, {}).get("audit_data", {}).get("audit_log", [])
     
@@ -671,6 +694,7 @@ async def _async_complete_task_internal(hass: HomeAssistant, task_id: str, compl
         return False
 
     task = data["tasks"][task_id]
+    task.pop("pending_approval", None)
     total_points = float(task.get("complexity", 1))
     
     old_points = data["points"].copy()
@@ -758,22 +782,205 @@ async def _async_complete_task_internal(hass: HomeAssistant, task_id: str, compl
     vol.Required("task_id"): str,
     vol.Optional("completed_by"): cv.ensure_list,
     vol.Optional("points_distribution"): dict, # Allow points_distribution from frontend
+    vol.Optional("approved_by"): str,
 })
 @websocket_api.async_response
 async def ws_complete_task(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """
-    Mark a specific task as completed via websocket.
+    Mark a specific task as completed via websocket. If the task is completed by a user in Kids Mode,
+    it requires adult approval before completing and enters a pending approval state.
     """
     task_id = msg["task_id"]
     completed_by = msg.get("completed_by")
+    approved_by = msg.get("approved_by")
     
     if not completed_by:
         completed_by = [connection.user.id]
 
+    data = hass.data[DOMAIN]["data"]
+    if task_id not in data.get("tasks", {}):
+        connection.send_error(msg["id"], "not_found", "Task not found")
+        return
+
+    task = data["tasks"][task_id]
+    settings = data.get("settings", {})
+    kids_mode = settings.get("kids_mode", {})
+
+    # Check if completed_by contains any user in kids mode, or if the calling user is in kids mode
+    is_kid_completion = any(kids_mode.get(uid) is True for uid in completed_by)
+    if connection.user and kids_mode.get(connection.user.id) is True:
+        is_kid_completion = True
+
+    if is_kid_completion:
+        # Check if an approved_by user was supplied and is an adult (not in kids mode)
+        is_valid_adult_approval = False
+        if approved_by and kids_mode.get(approved_by) is not True:
+            is_valid_adult_approval = True
+        elif connection.user and kids_mode.get(connection.user.id) is not True and not any(kids_mode.get(uid) is True for uid in completed_by):
+            is_valid_adult_approval = True
+
+        if not is_valid_adult_approval:
+            task["pending_approval"] = {
+                "completed_by": completed_by,
+                "points_distribution": msg.get("points_distribution"),
+                "requested_at": dt_util.utcnow().isoformat(),
+                "requested_by": connection.user.id if connection.user else (completed_by[0] if completed_by else None)
+            }
+            await hass.data[DOMAIN]["store"].async_save(data)
+            hass.bus.async_fire(EVENT_TASK_UPDATED)
+            hass.bus.async_fire(EVENT_TASK_APPROVAL_REQUESTED, {
+                "task_id": task_id,
+                "task_name": task.get("name"),
+                "completed_by": completed_by,
+                "completed_by_names": [data.get("users", {}).get(uid, uid) for uid in completed_by],
+                "points": float(task.get("complexity", 1)),
+                "requested_by": task["pending_approval"]["requested_by"],
+                "requested_at": task["pending_approval"]["requested_at"],
+            })
+            connection.send_result(msg["id"], {"success": True, "pending_approval": True})
+            return
+
+    # Clear any previous pending_approval
+    task.pop("pending_approval", None)
     success = await _async_complete_task_internal(hass, task_id, completed_by, msg.get("points_distribution"))
 
     if not success:
         connection.send_error(msg["id"], "not_found", "Task not found")
+        return
+
+    connection.send_result(msg["id"], {"success": True})
+
+
+async def _async_approve_task_internal(hass: HomeAssistant, task_id: str, approved_by: str = None) -> tuple[bool, str | None]:
+    """
+    Approve a pending task approval request for Kids Mode.
+
+    :param hass: Home Assistant instance.
+    :param task_id: The ID of the task to approve.
+    :param approved_by: Optional user ID of the adult approving the task.
+    :return: (success, error_message)
+    """
+    data = hass.data[DOMAIN]["data"]
+    if task_id not in data.get("tasks", {}):
+        return False, "Task not found"
+
+    task = data["tasks"][task_id]
+    pending = task.get("pending_approval")
+    if not pending:
+        return False, "Task has no pending approval"
+
+    settings = data.get("settings", {})
+    kids_mode = settings.get("kids_mode", {})
+
+    # Adult check: must not be in kids_mode
+    if approved_by and kids_mode.get(approved_by) is True:
+        return False, "Kids mode user cannot approve tasks"
+
+    completed_by = pending.get("completed_by", [])
+    points_distribution = pending.get("points_distribution")
+
+    # Clear pending approval
+    del task["pending_approval"]
+
+    # Log audit event
+    await _log_audit_event(hass, task_id, "approved", user_id=approved_by, details={"approved_for": completed_by})
+
+    success = await _async_complete_task_internal(hass, task_id, completed_by, points_distribution)
+    if not success:
+        return False, "Failed to complete task"
+
+    hass.bus.async_fire(EVENT_TASK_APPROVAL_RESOLVED, {
+        "task_id": task_id,
+        "task_name": task.get("name"),
+        "action": "approved",
+        "approved_by": approved_by,
+        "completed_by": completed_by,
+    })
+
+    return True, None
+
+
+async def _async_reject_task_internal(hass: HomeAssistant, task_id: str, rejected_by: str = None) -> tuple[bool, str | None]:
+    """
+    Reject a pending task approval request for Kids Mode.
+
+    :param hass: Home Assistant instance.
+    :param task_id: The ID of the task to reject.
+    :param rejected_by: Optional user ID rejecting the request.
+    :return: (success, error_message)
+    """
+    data = hass.data[DOMAIN]["data"]
+    if task_id not in data.get("tasks", {}):
+        return False, "Task not found"
+
+    task = data["tasks"][task_id]
+    pending = task.get("pending_approval")
+    if not pending:
+        return False, "Task has no pending approval"
+
+    completed_by = pending.get("completed_by", [])
+
+    await _log_audit_event(hass, task_id, "approval_rejected", user_id=rejected_by)
+    del task["pending_approval"]
+    await hass.data[DOMAIN]["store"].async_save(data)
+    hass.bus.async_fire(EVENT_TASK_UPDATED)
+
+    hass.bus.async_fire(EVENT_TASK_APPROVAL_RESOLVED, {
+        "task_id": task_id,
+        "task_name": task.get("name"),
+        "action": "rejected",
+        "rejected_by": rejected_by,
+        "completed_by": completed_by,
+    })
+
+    return True, None
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TYPE_APPROVE_TASK,
+    vol.Required("task_id"): str,
+    vol.Optional("approved_by"): str,
+    vol.Optional("approver_id"): str,
+})
+@websocket_api.async_response
+async def ws_approve_task(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    """
+    Approve a pending task completed by a kids mode user via WebSocket. Must be performed by an adult.
+    """
+    task_id = msg["task_id"]
+    data = hass.data[DOMAIN]["data"]
+    settings = data.get("settings", {})
+    kids_mode = settings.get("kids_mode", {})
+
+    if connection.user and kids_mode.get(connection.user.id) is True:
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot approve tasks")
+        return
+
+    approved_by = msg.get("approved_by") or msg.get("approver_id") or (connection.user.id if connection.user else None)
+    success, error = await _async_approve_task_internal(hass, task_id, approved_by=approved_by)
+    if not success:
+        connection.send_error(msg["id"], "error", error or "Failed to approve task")
+        return
+
+    connection.send_result(msg["id"], {"success": True})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TYPE_REJECT_TASK,
+    vol.Required("task_id"): str,
+    vol.Optional("rejected_by"): str,
+    vol.Optional("rejecter_id"): str,
+})
+@websocket_api.async_response
+async def ws_reject_task(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    """
+    Reject a pending task approval request via WebSocket.
+    """
+    task_id = msg["task_id"]
+    rejected_by = msg.get("rejected_by") or msg.get("rejecter_id") or (connection.user.id if connection.user else None)
+    success, error = await _async_reject_task_internal(hass, task_id, rejected_by=rejected_by)
+    if not success:
+        connection.send_error(msg["id"], "error", error or "Failed to reject task")
         return
 
     connection.send_result(msg["id"], {"success": True})
@@ -805,6 +1012,10 @@ async def ws_add_task(hass: HomeAssistant, connection: websocket_api.ActiveConne
     :param connection: The active websocket connection.
     :param msg: The incoming message payload with task details.
     """
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot add tasks")
+        return
+
     data = hass.data[DOMAIN]["data"]
     task_id = str(uuid.uuid4())
     custom_due_date_str = msg.get("custom_due_date")
@@ -874,6 +1085,21 @@ async def ws_edit_task(hass: HomeAssistant, connection: websocket_api.ActiveConn
         return
         
     task_ref = data["tasks"][task_id]
+
+    if _is_kids_mode(hass, connection):
+        allowed_keys = {"type", "id", "task_id", "subtasks"}
+        if set(msg.keys()) - allowed_keys:
+            connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot edit tasks")
+            return
+        if "subtasks" in msg:
+            existing = task_ref.get("subtasks", [])
+            new_subtasks = msg.get("subtasks", [])
+            if len(existing) != len(new_subtasks) or any(
+                e.get("title") != n.get("title") for e, n in zip(existing, new_subtasks)
+            ):
+                connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot modify subtask definitions")
+                return
+
     original_task = dict(task_ref)
     keys_to_update = ["name", "description", "area", "interval", "assignees", "complexity", "category", "icon", "subtasks", "images", "active_months"]
     
@@ -981,6 +1207,10 @@ async def ws_delete_task(hass: HomeAssistant, connection: websocket_api.ActiveCo
     :param connection: The active websocket connection.
     :param msg: The incoming message payload with task_id.
     """
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot delete tasks")
+        return
+
     data = hass.data[DOMAIN]["data"]
     task_id = msg["task_id"]
     
@@ -1016,6 +1246,10 @@ async def ws_factory_reset(hass: HomeAssistant, connection: websocket_api.Active
     :param connection: The active websocket connection.
     :param msg: The incoming message payload.
     """
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot perform factory reset")
+        return
+
     await hass.services.async_call(DOMAIN, SERVICE_FACTORY_RESET)
     connection.send_result(msg["id"], {"success": True})
 
@@ -1027,6 +1261,10 @@ async def ws_factory_reset(hass: HomeAssistant, connection: websocket_api.Active
 @websocket_api.async_response
 async def ws_update_settings(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Saves the settings from the card directly into the Home Assistant OptionsFlow."""
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot update settings")
+        return
+
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     data = hass.data[DOMAIN]["data"]
     
@@ -1059,6 +1297,10 @@ async def ws_update_settings(hass: HomeAssistant, connection: websocket_api.Acti
 })
 @websocket_api.async_response
 async def ws_delete_history_item(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot delete history items")
+        return
+
     data = hass.data[DOMAIN]["data"]
     entry_id = msg["entry_id"]
     
@@ -1102,6 +1344,10 @@ async def ws_delete_history_item(hass: HomeAssistant, connection: websocket_api.
 })
 @websocket_api.async_response
 async def ws_edit_history_item(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot edit history items")
+        return
+
     data = hass.data[DOMAIN]["data"]
     entry_id = msg["entry_id"]
     new_points = msg["points"]
@@ -1177,6 +1423,10 @@ async def ws_edit_history_item(hass: HomeAssistant, connection: websocket_api.Ac
 })
 @websocket_api.async_response
 async def ws_import_tasks(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot import data")
+        return
+
     data = hass.data[DOMAIN]["data"]
     
     if "settings" in msg:
@@ -1259,6 +1509,10 @@ async def ws_import_tasks(hass: HomeAssistant, connection: websocket_api.ActiveC
 @websocket_api.async_response
 async def ws_add_template(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Create a new template via websocket."""
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot add templates")
+        return
+
     data = hass.data[DOMAIN]["data"]
     template_id = str(uuid.uuid4())
     
@@ -1294,6 +1548,10 @@ async def ws_add_template(hass: HomeAssistant, connection: websocket_api.ActiveC
 @websocket_api.async_response
 async def ws_edit_template(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Edit an existing template via websocket."""
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot edit templates")
+        return
+
     data = hass.data[DOMAIN]["data"]
     template_id = msg["template_id"]
     
@@ -1319,6 +1577,10 @@ async def ws_edit_template(hass: HomeAssistant, connection: websocket_api.Active
 @websocket_api.async_response
 async def ws_delete_template(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Delete a template via websocket."""
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot delete templates")
+        return
+
     data = hass.data[DOMAIN]["data"]
     template_id = msg["template_id"]
     
@@ -1352,6 +1614,10 @@ async def ws_delete_template(hass: HomeAssistant, connection: websocket_api.Acti
 @websocket_api.async_response
 async def ws_add_reward(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Create a new reward via websocket."""
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot add rewards")
+        return
+
     data = hass.data[DOMAIN]["data"]
     reward_id = str(uuid.uuid4())
     
@@ -1414,6 +1680,10 @@ async def ws_add_reward(hass: HomeAssistant, connection: websocket_api.ActiveCon
 @websocket_api.async_response
 async def ws_edit_reward(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Edit an existing reward via websocket."""
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot edit rewards")
+        return
+
     data = hass.data[DOMAIN]["data"]
     reward_id = msg["reward_id"]
     
@@ -1453,6 +1723,10 @@ async def ws_edit_reward(hass: HomeAssistant, connection: websocket_api.ActiveCo
 @websocket_api.async_response
 async def ws_delete_reward(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Delete a reward via websocket."""
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot delete rewards")
+        return
+
     data = hass.data[DOMAIN]["data"]
     reward_id = msg["reward_id"]
     
@@ -1511,6 +1785,10 @@ async def ws_cancel_reward_request(hass: HomeAssistant, connection: websocket_ap
 @websocket_api.async_response
 async def ws_update_points(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Update user points or total points directly via websocket."""
+    if _is_kids_mode(hass, connection):
+        connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot update points")
+        return
+
     data = hass.data[DOMAIN]["data"]
     old_total = data.get("total_points", {}).copy()
     if "points" in msg:
@@ -1640,6 +1918,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     settings.setdefault("assignees_deviation_threshold", DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD)
     settings.setdefault("show_completion_animation", DEFAULT_SHOW_COMPLETION_ANIMATION)
     settings.setdefault("ignored_deviations", {})
+    settings.setdefault("kids_mode", {})
     data["settings"] = settings
 
     # Dangling file cleanup
@@ -1747,6 +2026,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return
             
         total_points = float(task.get("complexity", 1))
+
+        settings = data.get("settings", {})
+        kids_mode = settings.get("kids_mode", {})
+        is_kid_completion = any(kids_mode.get(uid) is True for uid in completed_by)
+        if is_kid_completion:
+            caller_uid = call.context.user_id
+            is_valid_adult = caller_uid and kids_mode.get(caller_uid) is not True
+            if not is_valid_adult:
+                task["pending_approval"] = {
+                    "completed_by": completed_by,
+                    "points_distribution": None,
+                    "requested_at": dt_util.utcnow().isoformat(),
+                    "requested_by": caller_uid or completed_by[0]
+                }
+                await store.async_save(data)
+                hass.bus.async_fire(EVENT_TASK_UPDATED)
+                hass.bus.async_fire(EVENT_TASK_APPROVAL_REQUESTED, {
+                    "task_id": target_task_id,
+                    "task_name": task.get("name"),
+                    "completed_by": completed_by,
+                    "completed_by_names": [data.get("users", {}).get(uid, uid) for uid in completed_by],
+                    "points": total_points,
+                    "requested_by": task["pending_approval"]["requested_by"],
+                    "requested_at": task["pending_approval"]["requested_at"],
+                })
+                return
+
         points_per_user = _calculate_points_per_user(total_points, len(completed_by))
         
         old_points = data["points"].copy()
@@ -2146,6 +2452,52 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await store.async_save(data)
         hass.bus.async_fire(EVENT_TASK_UPDATED)
 
+    async def handle_approve_task(call: ServiceCall):
+        """Service handle to approve a pending task approval request."""
+        task_id = call.data.get("task_id")
+        task_name = call.data.get("task_name")
+        approver_input = call.data.get("approved_by") or call.data.get("approver_id")
+        approved_by = _get_user_id(hass, approver_input) if approver_input else call.context.user_id
+
+        if not task_id and task_name:
+            for tid, t in data["tasks"].items():
+                if t.get("name", "").lower() == task_name.lower():
+                    if "pending_approval" in t or not task_id:
+                        task_id = tid
+                        if "pending_approval" in t:
+                            break
+
+        if not task_id:
+            _LOGGER.warning("Task '%s' not found for approval.", task_name or "Unknown")
+            return
+
+        success, error = await _async_approve_task_internal(hass, task_id, approved_by=approved_by)
+        if not success:
+            _LOGGER.warning("Could not approve task '%s': %s", task_name or task_id, error)
+
+    async def handle_reject_task(call: ServiceCall):
+        """Service handle to reject a pending task approval request."""
+        task_id = call.data.get("task_id")
+        task_name = call.data.get("task_name")
+        rejecter_input = call.data.get("rejected_by") or call.data.get("rejecter_id")
+        rejected_by = _get_user_id(hass, rejecter_input) if rejecter_input else call.context.user_id
+
+        if not task_id and task_name:
+            for tid, t in data["tasks"].items():
+                if t.get("name", "").lower() == task_name.lower():
+                    if "pending_approval" in t or not task_id:
+                        task_id = tid
+                        if "pending_approval" in t:
+                            break
+
+        if not task_id:
+            _LOGGER.warning("Task '%s' not found for rejection.", task_name or "Unknown")
+            return
+
+        success, error = await _async_reject_task_internal(hass, task_id, rejected_by=rejected_by)
+        if not success:
+            _LOGGER.warning("Could not reject task '%s': %s", task_name or task_id, error)
+
     # Register services
     hass.services.async_register(DOMAIN, SERVICE_RESET_MONTHLY_POINTS, handle_manual_reset)
     hass.services.async_register(DOMAIN, SERVICE_FACTORY_RESET, handle_factory_reset)
@@ -2162,6 +2514,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, SERVICE_ADD_REWARD, handle_add_reward)
     hass.services.async_register(DOMAIN, SERVICE_EDIT_REWARD_BY_NAME, handle_edit_reward_by_name)
     hass.services.async_register(DOMAIN, SERVICE_REMOVE_REWARD_BY_NAME, handle_remove_reward_by_name)
+    hass.services.async_register(DOMAIN, SERVICE_APPROVE_TASK, handle_approve_task)
+    hass.services.async_register(DOMAIN, SERVICE_REJECT_TASK, handle_reject_task)
     
     websocket_api.async_register_command(hass, ws_get_data)
     websocket_api.async_register_command(hass, ws_complete_task)
@@ -2181,6 +2535,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     websocket_api.async_register_command(hass, ws_delete_reward)
     websocket_api.async_register_command(hass, ws_redeem_reward)
     websocket_api.async_register_command(hass, ws_cancel_reward_request)
+    websocket_api.async_register_command(hass, ws_approve_task)
+    websocket_api.async_register_command(hass, ws_reject_task)
     websocket_api.async_register_command(hass, ws_update_points)
     
     @websocket_api.websocket_command({
@@ -2188,6 +2544,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     })
     @websocket_api.async_response
     async def ws_clear_audit_log(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+        if _is_kids_mode(hass, connection):
+            connection.send_error(msg["id"], "permission_denied", "Kids mode user cannot clear audit log")
+            return
+
         if "audit_data" not in hass.data.get(DOMAIN, {}):
             connection.send_result(msg["id"], {"success": False, "error": "Audit store not initialized"})
             return

@@ -73,6 +73,19 @@ class TaskOrganizerKanban extends HTMLElement {
       .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
   }
 
+  /**
+   * Checks whether a filter name matches approval tasks.
+   * @param {string} filterName - The name of the filter to test.
+   * @returns {boolean} True if the filter targets approval tasks.
+   */
+  _isApprovalFilter(filterName) {
+    const f = (filterName || '').toLowerCase().trim();
+    return f === 'approvements' || f === 'approvement' ||
+           f === 'approvals' || f === 'approval' ||
+           f === 'zustimmungen' || f === 'zustimmung' ||
+           f === 'pending_approval';
+  }
+
   static getConfigElement() {
     return document.createElement("task-organizer-kanban-editor");
   }
@@ -121,6 +134,19 @@ class TaskOrganizerKanban extends HTMLElement {
     if (!this._unsubEvents) { 
         this._subscribeToUpdates(); 
     }
+  }
+
+  /**
+   * Checks whether the current user is configured in Kids Mode.
+   * @returns {boolean} True if the current user is in kids mode.
+   */
+  _isKid() {
+    const currentUserId = this._hass?.user?.id;
+    if (!currentUserId) return false;
+    const settings = (this.settings && Object.keys(this.settings).length > 0)
+      ? this.settings
+      : (this._hass?.states?.['sensor.task_organizer_settings']?.attributes || {});
+    return settings?.kids_mode?.[currentUserId] === true;
   }
 
   _mapUsers() {
@@ -209,8 +235,12 @@ class TaskOrganizerKanban extends HTMLElement {
         type: 'task_organizer/complete_task',
         task_id: taskId,
         completed_by: [userId]
-    }).then(() => {
+    }).then((res) => {
         this._fetchData();
+        if (res && res.pending_approval) {
+          this._showToast(this.localize('approval_submitted_toast'));
+          return;
+        }
         this._showToast(this.localize('done'));
         if (this.settings.show_completion_animation !== false && task) {
           const earned = task.complexity || task.points || 1;
@@ -267,8 +297,12 @@ class TaskOrganizerKanban extends HTMLElement {
     if (userPoints) {
         payload.points_distribution = userPoints;
     }
-    this._hass.callWS(payload).then(() => {
+    this._hass.callWS(payload).then((res) => {
         this._fetchData();
+        if (res && res.pending_approval) {
+          this._showToast(this.localize('approval_submitted_toast'));
+          return;
+        }
         this._showToast(this.localize('done'));
         if (this.settings.show_completion_animation !== false && task) {
           const currentUserId = this._hass.user?.id;
@@ -316,12 +350,129 @@ class TaskOrganizerKanban extends HTMLElement {
    * @param {boolean} [confirmed=false] - Whether the deletion has already been confirmed.
    */
   _deleteTask(taskId, confirmed = false) {
+    const isKid = this._isKid();
+    if (isKid) {
+        this._showToast(this.localize('kids_mode_task_edit_blocked'));
+        return;
+    }
     if (confirmed || confirm(this.localize('confirm_delete'))) {
         this._hass.callWS({ type: 'task_organizer/delete_task', task_id: taskId }).then(() => {
             this._showToast(this.localize('deleted'));
             this._fetchData();
         });
     }
+  }
+
+  /**
+   * Initiates the approval flow for a task completed by a kid in the Kanban view.
+   * @param {string} taskId - The ID of the task to approve.
+   */
+  _approveTask(taskId) {
+    if (this._isKid()) {
+      this._showToast(this.localize('only_adults_can_approve'));
+      return;
+    }
+    const currentUserId = this._hass.user?.id;
+    const kidsMode = (this.settings && this.settings.kids_mode) || this._hass?.states?.['sensor.task_organizer_settings']?.attributes?.kids_mode || {};
+
+    const adultUserIds = Object.keys(this.users || {}).filter(uid => kidsMode[uid] !== true);
+    if (adultUserIds.includes(currentUserId)) {
+      this._sendApproveTaskWS(taskId, currentUserId);
+    } else if (adultUserIds.length === 1) {
+      this._sendApproveTaskWS(taskId, adultUserIds[0]);
+    } else if (adultUserIds.length > 1) {
+      this._openApprovalModal(taskId);
+    } else {
+      this._sendApproveTaskWS(taskId, currentUserId);
+    }
+  }
+
+  /**
+   * Sends the websocket request to approve and finalize a task.
+   * @param {string} taskId - The ID of the task to approve.
+   * @param {string} approverId - The user ID of the adult approving the task.
+   */
+  _sendApproveTaskWS(taskId, approverId) {
+    this._hass.callWS({
+      type: 'task_organizer/approve_task',
+      task_id: taskId,
+      approver_id: approverId
+    })
+    .then(() => {
+      this._showToast(this.localize('task_approved_toast'));
+      this._fetchData();
+    })
+    .catch(err => {
+      console.error("TaskOrganizer Kanban: Error approving task", err);
+      this._showToast("Fehler: " + (err.message || err));
+    });
+  }
+
+  /**
+   * Rejects a pending task completion request after confirmation.
+   * @param {string} taskId - The ID of the task to reject.
+   */
+  _rejectTask(taskId) {
+    const isKid = this._isKid();
+    const confirmMsg = isKid 
+      ? (this.localize('confirm_cancel_approval_request') || this.localize('confirm_reject_task'))
+      : this.localize('confirm_reject_task');
+
+    if (confirm(confirmMsg)) {
+      this._hass.callWS({
+        type: 'task_organizer/reject_task',
+        task_id: taskId
+      })
+      .then(() => {
+        const toastMsg = isKid
+          ? (this.localize('approval_cancelled_toast') || this.localize('task_rejected_toast'))
+          : this.localize('task_rejected_toast');
+        this._showToast(toastMsg);
+        this._fetchData();
+      })
+      .catch(err => {
+        console.error("TaskOrganizer Kanban: Error rejecting task", err);
+        this._showToast("Fehler: " + (err.message || err));
+      });
+    }
+  }
+
+  /**
+   * Opens the adult approver selection modal in Kanban view.
+   * @param {string} taskId - The ID of the task to approve.
+   */
+  _openApprovalModal(taskId) {
+    this._approvalModalTaskId = taskId;
+    const modal = this.shadowRoot.getElementById('approval-modal');
+    const container = this.shadowRoot.getElementById('approval-adults-list');
+    if (!modal || !container) return;
+    const kidsMode = this.settings?.kids_mode || {};
+    const adultUserIds = Object.keys(this.users || {}).filter(uid => kidsMode[uid] !== true);
+
+    container.innerHTML = adultUserIds.map(uid => `
+      <ha-button class="btn-select-approver" data-uid="${uid}" style="width: 100%;">
+        ${this.users[uid] || uid}
+      </ha-button>
+    `).join('');
+    container.querySelectorAll('.btn-select-approver').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const uid = e.currentTarget.dataset.uid;
+        if (this._approvalModalTaskId && uid) {
+          this._sendApproveTaskWS(this._approvalModalTaskId, uid);
+          this._closeApprovalModal();
+        }
+      });
+    });
+    modal.classList.add('open');
+  }
+
+  /**
+   * Closes the adult approver selection modal in Kanban view.
+   */
+  _closeApprovalModal() {
+    const modal = this.shadowRoot.getElementById('approval-modal');
+    if (modal) modal.classList.remove('open');
+    this._approvalModalTaskId = null;
   }
 
   _getTaskState(task) {
@@ -484,8 +635,26 @@ class TaskOrganizerKanban extends HTMLElement {
           .action-btn:hover { background-color: var(--secondary-background-color); color: var(--primary-text-color); }
           .action-btn ha-icon { --mdc-icon-size: 18px; }
           .btn-complete { color: var(--success-color, #4CAF50) !important; } 
+          .btn-approve { color: var(--success-color, #4CAF50) !important; }
+          .btn-reject { color: var(--error-color, #F44336) !important; }
           .btn-edit { color: var(--info-color, #2196F3) !important; } 
           .btn-delete { color: var(--error-color, #F44336) !important; } 
+          .approval-badge {
+            background: color-mix(in srgb, var(--info-color, #2196f3), transparent 82%);
+            color: var(--info-color, #1976d2);
+            font-size: 11px;
+            font-weight: 600;
+            padding: 2px 8px;
+            border-radius: 12px;
+            margin-right: 6px;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            vertical-align: middle;
+          }
+          .modal { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); z-index: 5000; justify-content: center; align-items: center; }
+          .modal.open { display: flex; }
+          .modal-content { background: var(--card-background-color); color: var(--primary-text-color); padding: 24px; border-radius: var(--ha-dialog-border-radius, 28px); max-width: 400px; width: 90%; box-shadow: 0px 4px 16px rgba(0,0,0,0.5); text-align: center; } 
           
           .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
           .icon-button { background: transparent; border: none; cursor: pointer; color: var(--primary-text-color); border-radius: 50%; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; transition: background-color 0.2s, transform 0.1s; }
@@ -517,7 +686,7 @@ class TaskOrganizerKanban extends HTMLElement {
                         </div>
                     </div>
                     ${this._config?.show_search !== false ? `<button class="icon-button" id="btn-search-toggle" title="${this.localize('search_btn') || 'Suchen'}"><ha-icon icon="mdi:magnify"></ha-icon></button>` : ''}
-                    ${this._config?.show_add !== false ? `<button class="icon-button add-button" id="btn-add-task" title="${this.localize('add_task_btn')}"><ha-icon icon="mdi:plus"></ha-icon></button>` : ''}
+                    ${!isKid && this._config?.show_add !== false ? `<button class="icon-button add-button" id="btn-add-task" title="${this.localize('add_task_btn')}"><ha-icon icon="mdi:plus"></ha-icon></button>` : ''}
                 </div>
             </div>
 
@@ -525,6 +694,14 @@ class TaskOrganizerKanban extends HTMLElement {
                 <!-- Columns will be rendered here -->
             </div>
             
+            <div id="approval-modal" class="modal">
+              <div class="modal-content">
+                <h3 style="margin-top: 0; margin-bottom: 12px;">${this.localize('who_is_approving')}</h3>
+                <div id="approval-adults-list" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px;"></div>
+                <ha-button id="btn-close-approval-modal">${this.localize('cancel')}</ha-button>
+              </div>
+            </div>
+
             <task-organizer-task-modal id="modal-task"></task-organizer-task-modal>
             <task-organizer-choice-modal id="modal-choice"></task-organizer-choice-modal>
             <task-organizer-subtask-modal id="modal-subtask"></task-organizer-subtask-modal>
@@ -533,8 +710,14 @@ class TaskOrganizerKanban extends HTMLElement {
         </ha-card>
         `;
         
-        if (this._config?.show_add !== false) {
-            this.shadowRoot.getElementById('btn-add-task').addEventListener('click', () => {
+        const addBtn = this.shadowRoot.getElementById('btn-add-task');
+        if (addBtn) {
+            addBtn.addEventListener('click', () => {
+                const isKid = this._isKid();
+                if (isKid) {
+                    this._showToast(this.localize('kids_mode_task_edit_blocked'));
+                    return;
+                }
                 this.shadowRoot.getElementById('modal-task').open(null, null, this.templates, this.users, this._hass, this.settings, this.history);
             });
         }
@@ -562,6 +745,11 @@ class TaskOrganizerKanban extends HTMLElement {
             });
         }
 
+        const closeApprovalBtn = this.shadowRoot.getElementById('btn-close-approval-modal');
+        if (closeApprovalBtn) {
+            closeApprovalBtn.addEventListener('click', () => this._closeApprovalModal());
+        }
+
         this._skeletonBuilt = true;
     }
     this._updateSearchVisibility();
@@ -586,6 +774,12 @@ class TaskOrganizerKanban extends HTMLElement {
   _renderBoard() {
     const board = this.shadowRoot.getElementById('kanban-board');
     if (!board) return;
+
+    const isKid = this._isKid();
+    const addBtn = this.shadowRoot.getElementById('btn-add-task');
+    if (addBtn) {
+        addBtn.style.display = (isKid || this._config?.show_add === false) ? 'none' : '';
+    }
 
     const isDarkMode = this._hass && this._hass.themes && this._hass.themes.darkMode;
     const themeSuffix = isDarkMode ? 'dark' : 'light';
@@ -640,7 +834,14 @@ class TaskOrganizerKanban extends HTMLElement {
     const nowForFilter = new Date(); 
     nowForFilter.setHours(0,0,0,0);
 
+    const hasNegatedApprovalFilter = filters.some(f => f.startsWith('!') && this._isApprovalFilter(f.substring(1)));
+    const hasPositiveApprovalFilter = filters.some(f => !f.startsWith('!') && this._isApprovalFilter(f));
+
     Object.values(this.tasks).forEach(task => {
+        const isApproval = !!task.pending_approval;
+        if (hasNegatedApprovalFilter && isApproval) return;
+        if (hasPositiveApprovalFilter && !isApproval) return;
+
         const d = new Date(task.due_date); 
         d.setHours(0,0,0,0);
         const diff = Math.round((d - nowForFilter) / (1000 * 60 * 60 * 24));
@@ -666,6 +867,7 @@ class TaskOrganizerKanban extends HTMLElement {
         for (const f of filters) {
             let negate = f.startsWith('!');
             let filterName = negate ? f.substring(1) : f;
+            if (this._isApprovalFilter(filterName)) continue;
             let match = false;
             
             if (filterName === 'current_user') match = isCurrentUser;
@@ -811,8 +1013,11 @@ class TaskOrganizerKanban extends HTMLElement {
       else if (diff < 0) timeText = this.localize('ago_days', {days: Math.abs(diff)});
     }
     
-    if (state === 'in_progress') { borderColor = configColorInProgress; transparency = transpInProgress; }
-    if (state === 'completed') { borderColor = configColorDone; transparency = transpDone; }
+    const isKid = this._isKid();
+    const isPendingApproval = !!task.pending_approval;
+
+    if (state === 'in_progress' || isPendingApproval) { borderColor = configColorInProgress; transparency = transpInProgress; }
+    if (state === 'completed' && !isPendingApproval) { borderColor = configColorDone; transparency = transpDone; }
 
     const hasSubtasks = task.subtasks && task.subtasks.length > 0;
     let subtaskTooltip = "";
@@ -834,8 +1039,13 @@ class TaskOrganizerKanban extends HTMLElement {
         </div>
     `).join('');
 
+    const approvalCardStyle = isPendingApproval ? `background-color: color-mix(in srgb, ${configColorInProgress}, transparent ${100 - transpInProgress}%);` : '';
+    const approvalKidsNames = (isPendingApproval && task.pending_approval?.completed_by)
+        ? task.pending_approval.completed_by.map(uid => this.users[uid] || this.localize('unknown')).join(', ')
+        : '';
+
     return `
-        <div class="task-card state-${state}" draggable="true" data-id="${task.id}" data-has-subtasks="${hasSubtasks}" style="--status-color: ${borderColor};">
+        <div class="task-card state-${state}" draggable="${!isKid}" data-id="${task.id}" data-has-subtasks="${hasSubtasks}" style="--status-color: ${borderColor}; ${approvalCardStyle}">
             <div class="task-header">
                 <div class="task-title">
                     <span ${descTooltip ? `title="${descTooltip}"` : 'style="cursor: default;"'}>${task.name}</span>
@@ -846,14 +1056,24 @@ class TaskOrganizerKanban extends HTMLElement {
                 <ha-icon class="task-icon" icon="${task.icon || 'mdi:checkbox-marked-circle-outline'}"></ha-icon>
             </div>
             <div class="task-meta">
-                ${timeText} • ${task.complexity} ${this.localize('points')}${areaName ? ' • ' + areaName : ''}
+                ${isPendingApproval ? `
+                    <span class="approval-badge"><ha-icon icon="mdi:clock-alert-outline" style="--mdc-icon-size: 13px;"></ha-icon>${this.localize('approval_needed')}</span>
+                    ${approvalKidsNames ? approvalKidsNames + ' • ' : ''}${task.complexity} ${this.localize('points')}${areaName ? ' • ' + areaName : ''}
+                ` : `
+                    ${timeText} • ${task.complexity} ${this.localize('points')}${areaName ? ' • ' + areaName : ''}
+                `}
             </div>
             <div class="task-footer">
                 <div class="assignees-icons">${assigneeHtml}</div>
                 <div class="task-actions">
-                    <button class="action-btn btn-complete" data-id="${task.id}" title="${this.localize('done')}"><ha-icon icon="mdi:check"></ha-icon></button>
-                    ${this._config?.show_edit !== false ? `<button class="action-btn btn-edit" data-id="${task.id}" title="${this.localize('show_edit_lbl')}"><ha-icon icon="mdi:pencil"></ha-icon></button>` : ''}
-                    ${this._config?.show_delete !== false ? `<button class="action-btn btn-delete" data-id="${task.id}" title="${this.localize('show_delete_lbl')}"><ha-icon icon="mdi:delete"></ha-icon></button>` : ''}
+                    ${isPendingApproval ? `
+                        ${!isKid ? `<button class="action-btn btn-approve" data-id="${task.id}" title="${this.localize('approve_task')}"><ha-icon icon="mdi:check"></ha-icon></button>` : ''}
+                        <button class="action-btn btn-reject" data-id="${task.id}" title="${isKid ? (this.localize('cancel_approval_request') || this.localize('cancel')) : this.localize('reject_task')}"><ha-icon icon="mdi:close"></ha-icon></button>
+                    ` : `
+                        <button class="action-btn btn-complete" data-id="${task.id}" title="${this.localize('done')}"><ha-icon icon="mdi:check"></ha-icon></button>
+                    `}
+                    ${!isKid && this._config?.show_edit !== false ? `<button class="action-btn btn-edit" data-id="${task.id}" title="${this.localize('show_edit_lbl')}"><ha-icon icon="mdi:pencil"></ha-icon></button>` : ''}
+                    ${!isKid && this._config?.show_delete !== false ? `<button class="action-btn btn-delete" data-id="${task.id}" title="${this.localize('show_delete_lbl')}"><ha-icon icon="mdi:delete"></ha-icon></button>` : ''}
                 </div>
             </div>
         </div>
@@ -875,6 +1095,16 @@ class TaskOrganizerKanban extends HTMLElement {
     this.shadowRoot.querySelectorAll('.btn-complete').forEach(btn => {
         btn.addEventListener('click', (e) => {
             this._checkCompleteAction(e.currentTarget.dataset.id);
+        });
+    });
+    this.shadowRoot.querySelectorAll('.btn-approve').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            this._approveTask(e.currentTarget.dataset.id);
+        });
+    });
+    this.shadowRoot.querySelectorAll('.btn-reject').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            this._rejectTask(e.currentTarget.dataset.id);
         });
     });
   }
@@ -946,6 +1176,11 @@ class TaskOrganizerKanban extends HTMLElement {
   }
 
   _handleDrop(taskId, targetCol, hasSubtasks) {
+    const isKid = this._isKid();
+    if (isKid) {
+        this._showToast(this.localize('kids_mode_task_edit_blocked'));
+        return;
+    }
     if (!taskId || !this.tasks[taskId]) return;
     const task = this.tasks[taskId];
 
@@ -1020,7 +1255,7 @@ class TaskOrganizerKanbanEditor extends HTMLElement {
         <ha-input label="Visible Columns (e.g. due_and_overdue, overdue, due, in_progress, paused, completed)" value="${this._config.visible_columns || 'due_and_overdue, in_progress, completed'}" configValue="visible_columns" style="width: 100%; margin-top: 16px;"></ha-input>
         <ha-input label="Sort By (e.g. due_date, points, assignee, alphabet)" value="${this._config.sort_by || 'due_date'}" configValue="sort_by" style="width: 100%; margin-top: 16px;"></ha-input>
         <ha-input label="Sort Order (e.g. default, asc, desc)" value="${this._config.sort_order || 'default'}" configValue="sort_order" style="width: 100%; margin-top: 8px;"></ha-input>
-        <ha-input label="Filter By (e.g. !paused, due, assigned)" value="${this._config.filter_by || ''}" configValue="filter_by" style="width: 100%; margin-top: 16px;"></ha-input>
+        <ha-input label="Filter By (e.g. !paused, due, assigned, approvements)" helper="${this.localize('filter_by_helper') || ''}" value="${this._config.filter_by || ''}" configValue="filter_by" style="width: 100%; margin-top: 16px;"></ha-input>
         
         <div style="margin-top: 16px; display: flex; align-items: center; gap: 16px;">
           <span style="min-width: 60px;">${this.localize('zoom_lbl') === 'zoom_lbl' ? 'Zoom' : this.localize('zoom_lbl')}:</span>

@@ -23,13 +23,29 @@ export class TaskOrganizerTaskModal extends HTMLElement {
     return localize(this._hass, key, replace);
   }
 
+  /**
+   * Checks whether the current user is in Kids Mode.
+   * @returns {boolean} True if the current user is in kids mode.
+   */
+  _isKid() {
+    const currentUserId = this._hass?.user?.id;
+    if (!currentUserId) return false;
+    const settings = (this._settings && Object.keys(this._settings).length > 0)
+      ? this._settings
+      : (this._hass?.states?.['sensor.task_organizer_settings']?.attributes || {});
+    return settings?.kids_mode?.[currentUserId] === true;
+  }
+
   open(taskId, task, templates, users, hass, settings = {}, history = []) {
+    this._hass = hass;
+    this._settings = settings ? JSON.parse(JSON.stringify(settings)) : {};
+    if (this._isKid()) {
+      return;
+    }
     this._editingTaskId = taskId;
     this._task = task;
     this._templates = templates || {};
     this._users = users;
-    this._hass = hass;
-    this._settings = settings ? JSON.parse(JSON.stringify(settings)) : {};
     this._history = history || [];
     this._subtasks = [];
     this._currentTaskImages = [];

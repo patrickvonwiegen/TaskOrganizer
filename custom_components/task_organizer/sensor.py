@@ -112,6 +112,8 @@ class TaskOrganizerDueTasksSensor(TaskOrganizerBaseSensor):
 
         due_tasks = []
         for task in self._data.get("tasks", {}).values():
+            if task.get("pending_approval"):
+                continue
             if task.get("due_date"):
                 paused_until_str = task.get("paused_until")
                 is_paused = False
@@ -166,6 +168,8 @@ class TaskOrganizerOverdueTasksSensor(TaskOrganizerBaseSensor):
 
         overdue_tasks = []
         for task in self._data.get("tasks", {}).values():
+            if task.get("pending_approval"):
+                continue
             if task.get("due_date"):
                 paused_until_str = task.get("paused_until")
                 is_paused = False
@@ -216,6 +220,8 @@ class TaskOrganizerDueAndOverdueTasksSensor(TaskOrganizerBaseSensor):
         now = dt_util.now().date()
         due_tasks = []
         for task in self._data.get("tasks", {}).values():
+            if task.get("pending_approval"):
+                continue
             if task.get("due_date"):
                 paused_until_str = task.get("paused_until")
                 is_paused = False

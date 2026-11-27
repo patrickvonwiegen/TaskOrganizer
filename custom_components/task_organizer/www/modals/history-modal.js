@@ -15,11 +15,28 @@ export class TaskOrganizerHistoryModal extends HTMLElement {
     return localize(this._hass, key, replace, true);
   }
 
-  open(entryId, entry, users, hass) {
+  /**
+   * Checks whether the current user is configured in Kids Mode.
+   * @returns {boolean} True if the current user is in kids mode.
+   */
+  _isKid() {
+    const currentUserId = this._hass?.user?.id;
+    if (!currentUserId) return false;
+    const settings = (this._settings && Object.keys(this._settings).length > 0)
+      ? this._settings
+      : (this._hass?.states?.['sensor.task_organizer_settings']?.attributes || {});
+    return settings?.kids_mode?.[currentUserId] === true;
+  }
+
+  open(entryId, entry, users, hass, settings = {}) {
+    this._hass = hass;
+    this._settings = settings;
+    if (this._isKid()) {
+      return;
+    }
     this._entryId = entryId;
     this._entry = entry;
     this._users = users;
-    this._hass = hass;
 
     this._render();
     
@@ -53,6 +70,10 @@ export class TaskOrganizerHistoryModal extends HTMLElement {
   }
 
   _save() {
+    if (this._isKid()) {
+      this._close();
+      return;
+    }
     const rawVal = parseFloat(this.shadowRoot.getElementById('edit-points').value);
     let points = isNaN(rawVal) ? 0 : Math.round(rawVal * 2) / 2;
     const isReward = this._entry && (this._entry.type === 'reward' || this._entry.reward_id || this._entry.points < 0);
@@ -84,7 +105,7 @@ export class TaskOrganizerHistoryModal extends HTMLElement {
    * Confirms and dispatches the history deletion event, then closes the modal.
    */
   _delete() {
-    if (!this._entryId) return;
+    if (!this._entryId || this._isKid()) return;
     if (confirm(this.localize('confirm_delete'))) {
       const entryId = this._entryId;
       this._close();

@@ -206,6 +206,24 @@
       "fields": {
         "reward_name": { "name": "Reward Name", "description": "The exact name or ID of the reward to remove." }
       }
+    },
+    "approve_task": {
+      "name": "Approve task",
+      "description": "Approves a pending task completion request from a Kids Mode user.",
+      "fields": {
+        "task_id": { "name": "Task ID (Optional)", "description": "The unique ID of the task to approve." },
+        "task_name": { "name": "Task Name (Optional)", "description": "The name of the task (used if no ID is specified)." },
+        "approved_by": { "name": "Approved By (Optional)", "description": "User ID or person entity of the approving adult." }
+      }
+    },
+    "reject_task": {
+      "name": "Reject task",
+      "description": "Rejects or cancels a pending task completion request from a Kids Mode user.",
+      "fields": {
+        "task_id": { "name": "Task ID (Optional)", "description": "The unique ID of the task to reject." },
+        "task_name": { "name": "Task Name (Optional)", "description": "The name of the task (used if no ID is specified)." },
+        "rejected_by": { "name": "Rejected By (Optional)", "description": "User ID or person entity of the rejecting user." }
+      }
     }
   }
 }

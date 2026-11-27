@@ -21,7 +21,8 @@ Suggestions for improvement or bug reports are welcome.
 * **Audit Log per Task (History)**: Keep track of every change with a detailed audit log.
 * **Adaptive Task Learning & Suggestions**: Automatically detects deviations between configured intervals, points, or assignees and actual completion history, suggesting optimizations with one click.
 * **Household Rewards**: Redeem accumulated points for custom rewards. Supports individual rewards and family rewards , single or limited redemptions, cooldown periods, allowed weekdays, active time-of-day windows, and seasonal expiration dates. The reward type can be chosen explicitly when configuring rewards.
-* **Configuration**: Manage global settings, colors, overdue thresholds, suggestion preferences, user point balances, and task templates. Secure your data by exporting all tasks to a JSON file or importing them back.
+* **Kids Mode**: Users configured with "Kids Mode" cannot independently complete tasks without confirmation from an adult household member. Only non-kids members can approve tasks.
+* **Configuration**: Manage global settings, colors, overdue thresholds, suggestion preferences, user point balances, monthly point goals, kids mode flags per user, and task templates. Secure your data by exporting all tasks to a JSON file or importing them back.
 * **Kanban Board**: Keep track of all your tasks at a glance.
 
 ## Installation
@@ -72,6 +73,7 @@ show_add: true           # Shows the add task button (Default true)
 - `paused`: Tasks that are currently paused until a specific date. You can use `!paused` to only show active tasks.
 - `onetime`: Tasks that do not repeat.
 - `room:[area_id]`: Tasks assigned to a specific area (e.g., `room:kitchen`, `room:living_room`).
+- `approvements`: Tasks awaiting confirmation from an adult user in Kids Mode (aliases: `approvals`, `zustimmungen`, `pending_approval`). Can be negated with `!` (e.g., `!approvements` to hide approval tasks).
 
 #### Filter Examples:
 - `filter_by: "current_user, due"` (Only my due tasks)
@@ -82,6 +84,8 @@ show_add: true           # Shows the add task button (Default true)
 - `filter_by: "!done, !paused"` (All active tasks that are due or overdue)
 - `filter_by: "onetime, !done"` (All pending one-time tasks)
 - `filter_by: "room:kitchen, overdue"` (All overdue tasks in the kitchen)
+- `filter_by: "approvements"` (Only tasks awaiting adult approval)
+- `filter_by: "!approvements, due"` (Due tasks excluding approval requests)
 
 ### 2. Roommate of the Month (task-organizer-leaderboard)
 Displays the winner's podium and an optional history of previous months.
@@ -144,7 +148,7 @@ show_user_select: true # Allows selecting a specific user
 ```
 
 ### 5. Settings (task-organizer-settings)
-Allows customization of colors, task behavior (overdue thresholds, points distribution, completion celebration animation toggle), suggestions (deviation thresholds and toggles for intervals, points, and assignees, with separate reset options), data export, and factory resets.
+Allows customization of colors, task behavior (overdue thresholds, points distribution, completion celebration animation toggle), suggestions (deviation thresholds and toggles for intervals, points, and assignees, with separate reset options), data export, and factory resets. Note: Users with Kids Mode enabled cannot access the settings card.
 
 <img width="306" height="784" alt="image" src="https://github.com/user-attachments/assets/712adebe-b78b-4843-a2a6-5cbbf2823a5f" />
 
@@ -323,6 +327,18 @@ Edits an existing reward by its name or ID.
 Removes a reward by its exact name or ID.
 * **reward_name**: The exact name or ID of the reward to remove.
 
+### `task_organizer.approve_task`
+Approves a pending task completion request submitted by a user in Kids Mode.
+* **task_id**: (Optional) The unique ID of the task to approve.
+* **task_name**: (Optional) The name of the task to approve (used if `task_id` is not provided).
+* **approved_by**: (Optional) User ID, username, or person entity of the approving adult. If omitted, uses the executing user.
+
+### `task_organizer.reject_task`
+Rejects or cancels a pending task completion request submitted by a user in Kids Mode.
+* **task_id**: (Optional) The unique ID of the task to reject.
+* **task_name**: (Optional) The name of the task to reject (used if `task_id` is not provided).
+* **rejected_by**: (Optional) User ID, username, or person entity rejecting the request. If omitted, uses the executing user.
+
 ### `task_organizer.reset_monthly_points`
 Manually resets all points to 0 and saves the current month to the history.
 
@@ -482,6 +498,44 @@ Fired when a completed task awards enough points to make a reward newly affordab
 - **points**: Required points.
 - **reward_type**: `individual` or `family`.
 - **user_id**: ID of the user who now qualifies (or `null` for family rewards with combined user points).
+
+### task_organizer_task_approval_requested
+Fired when a user in Kids Mode requests completion of a task that requires adult confirmation.
+- **task_id**: Unique ID of the task.
+- **task_name**: Name of the task.
+- **completed_by**: List of user IDs who completed the task.
+- **completed_by_names**: List of friendly display names for the completers.
+- **points**: Complexity / points of the task.
+- **requested_by**: User ID who initiated the request.
+- **requested_at**: ISO timestamp of the request.
+
+#### Example Automation (Actionable Notification for Parents):
+Send an actionable push notification with "Approve" and "Reject" buttons to parent devices:
+```yaml
+alias: "TaskOrganizer: Kids Task Approval Notification"
+trigger:
+  - platform: event
+    event_type: "task_organizer_task_approval_requested"
+action:
+  - action: notify.mobile_app_parents
+    data:
+      title: "Task Approval Requested"
+      message: "{{ trigger.event.data.completed_by_names | join(', ') }} wants to complete '{{ trigger.event.data.task_name }}' ({{ trigger.event.data.points }} points)."
+      data:
+        actions:
+          - action: "APPROVE_TASK_{{ trigger.event.data.task_id }}"
+            title: "Approve"
+          - action: "REJECT_TASK_{{ trigger.event.data.task_id }}"
+            title: "Reject"
+```
+
+### task_organizer_task_approval_resolved
+Fired when a pending Kids Mode task approval request is resolved (either approved or rejected).
+- **task_id**: Unique ID of the task.
+- **task_name**: Name of the task.
+- **action**: `"approved"` or `"rejected"`.
+- **approved_by** / **rejected_by**: User ID of the adult or kid who resolved the request.
+- **completed_by**: List of user IDs for whom the task was requested.
 
 
 ## Installation & Data Storage

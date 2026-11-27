@@ -39,7 +39,8 @@ class TaskOrganizerSettings extends HTMLElement {
       enable_assignees_suggestions: true,
       assignees_deviation_threshold: 50,
       show_completion_animation: true,
-      ignored_deviations: {}
+      ignored_deviations: {},
+      kids_mode: {}
     };
     this.tasks = {};
     this.users = {};
@@ -171,6 +172,19 @@ class TaskOrganizerSettings extends HTMLElement {
   }
 
   /**
+   * Checks whether the current user is configured in Kids Mode.
+   * @returns {boolean} True if the current user is in kids mode.
+   */
+  _isKid() {
+    const currentUserId = this._hass?.user?.id;
+    if (!currentUserId) return false;
+    const settings = (this.settings && Object.keys(this.settings).length > 0)
+      ? this.settings
+      : (this._hass?.states?.['sensor.task_organizer_settings']?.attributes || {});
+    return settings?.kids_mode?.[currentUserId] === true;
+  }
+
+  /**
    * Maps Home Assistant 'person' entities to the local users object.
    */
   _mapUsers() {
@@ -297,6 +311,14 @@ class TaskOrganizerSettings extends HTMLElement {
       totalPoints[input.dataset.uid] = !isNaN(val) ? Math.round(val * 2) / 2 : 0;
     });
 
+    const kidsMode = {};
+    this.shadowRoot.querySelectorAll('.user-kids-mode-cb').forEach(cb => {
+      const uid = cb.dataset?.uid || cb.value;
+      if (uid && cb.checked) {
+        kidsMode[uid] = true;
+      }
+    });
+
     // We merge the currently visible values into this.settings first
     ['done', 'due', 'overdue', 'in_progress', 'paused'].forEach(status => {
       const cInput = this.shadowRoot.getElementById(`c-${status}`);
@@ -317,8 +339,10 @@ class TaskOrganizerSettings extends HTMLElement {
       enable_assignees_suggestions: this.shadowRoot.getElementById('cb-enable-assignees-suggestions') ? this.shadowRoot.getElementById('cb-enable-assignees-suggestions').checked : (this.settings.enable_assignees_suggestions !== false),
       assignees_deviation_threshold: parseInt(this.shadowRoot.getElementById('num-assignees-threshold')?.value) || 50,
       point_goals: pointGoals,
-      total_points: totalPoints
+      total_points: totalPoints,
+      kids_mode: kidsMode
     };
+    this.settings.kids_mode = kidsMode;
 
     this._hass.callWS({ type: 'task_organizer/update_settings', settings: newSettings }).then(() => {
       alert(this.localize('success'));
@@ -429,6 +453,9 @@ class TaskOrganizerSettings extends HTMLElement {
 
     if (!target) return;
     ev.stopPropagation();
+
+    const isKid = this._isKid();
+    if (isKid) return;
 
     const id = target.id;
     if (id === 'btn-save') this._saveSettings();
@@ -1049,7 +1076,7 @@ class TaskOrganizerSettings extends HTMLElement {
         .reward-actions { display: flex; gap: 0; align-items: center; }
         .no-rewards-msg { text-align: center; color: var(--secondary-text-color); padding: 10px; }
         .user-grid { display: flex; flex-direction: column; gap: 8px; width: 100%; }
-        .user-row { display: grid; grid-template-columns: 1fr 100px 100px; align-items: center; gap: 12px; }
+        .user-row { display: grid; grid-template-columns: 1fr 100px 100px 85px; align-items: center; gap: 12px; }
         .user-row-header { font-size: 12px; font-weight: bold; color: var(--secondary-text-color); padding-bottom: 4px; border-bottom: 1px solid var(--divider-color); }
         .user-row input[type="number"] { width: 100%; box-sizing: border-box; }
         .radio-group { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
@@ -1057,7 +1084,7 @@ class TaskOrganizerSettings extends HTMLElement {
         .radio-option input[type="radio"] { margin: 0; cursor: pointer; }
         .weekdays-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
         @media (max-width: 600px) {
-          .user-row { grid-template-columns: 1fr 80px 80px; gap: 6px; }
+          .user-row { grid-template-columns: 1fr 75px 75px 65px; gap: 6px; }
           .weekdays-grid { grid-template-columns: repeat(4, 1fr); }
         }
         .icon-button { padding: 0; background: transparent; border: none; cursor: pointer; color: var(--primary-text-color); border-radius: 50%; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; transition: background-color 0.2s, transform 0.1s; flex-shrink: 0; }
@@ -1113,8 +1140,25 @@ class TaskOrganizerSettings extends HTMLElement {
       return;
     }
 
-    if (this._themeView === undefined) this._themeView = 'light';
+    const isKid = this._isKid();
     const displayTitle = this._config.title || this.localize('title');
+
+    if (isKid) {
+      this.shadowRoot.innerHTML = `
+        ${this._getStyles()}
+        <ha-card>
+          <div class="header">${displayTitle}</div>
+          <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 16px; text-align: center; gap: 12px;">
+            <ha-icon icon="mdi:lock-outline" style="--mdc-icon-size: 56px; color: var(--warning-color, #ff9800);"></ha-icon>
+            <div style="font-size: 18px; font-weight: bold; color: var(--primary-text-color);">${this.localize('access_denied')}</div>
+            <div style="font-size: 14px; color: var(--secondary-text-color); max-width: 320px;">${this.localize('kids_no_settings_access')}</div>
+          </div>
+        </ha-card>
+      `;
+      return;
+    }
+
+    if (this._themeView === undefined) this._themeView = 'light';
     const showAdvanced = this._config.show_advanced === true;
     const template = this._editingTemplateId ? this.templates[this._editingTemplateId] : null;
     const reward = this._editingRewardId ? this.rewards[this._editingRewardId] : null;
@@ -1457,6 +1501,7 @@ class TaskOrganizerSettings extends HTMLElement {
                 <span>${this.localize('user')}</span>
                 <span style="text-align: center;">${this.localize('total_points')}</span>
                 <span style="text-align: center;">${this.localize('point_goals')}</span>
+                <span style="text-align: center;">${this.localize('kids_mode')}</span>
               </div>
               ${Object.entries(this.users).map(([uid, name]) => `
                 <div class="user-row">
@@ -1465,6 +1510,9 @@ class TaskOrganizerSettings extends HTMLElement {
                          value="${this.total_points?.[uid] ?? 0}" placeholder="0" title="${this.localize('total_points')}">
                   <input type="number" class="user-goal-input" data-uid="${uid}" min="0" 
                          value="${this.settings.point_goals?.[uid] || ''}" placeholder="0" title="${this.localize('point_goals')}">
+                  <div style="display: flex; justify-content: center; align-items: center;" title="${this.localize('kids_mode')}">
+                    ${renderCheckbox({ className: 'user-kids-mode-cb', value: uid, data: { uid }, checked: !!this.settings.kids_mode?.[uid] })}
+                  </div>
                 </div>
               `).join('')}
             </div>
@@ -1785,6 +1833,30 @@ class TaskOrganizerSettings extends HTMLElement {
     this.shadowRoot.querySelectorAll('.user-goal-input').forEach(el => {
       el.addEventListener('input', () => this._updateGoalIndicator());
       el.addEventListener('change', () => this._updateGoalIndicator());
+    });
+
+    // Bind total points input live updates
+    this.shadowRoot.querySelectorAll('.user-total-points-input').forEach(el => {
+      el.addEventListener('input', (ev) => {
+        if (!this.total_points) this.total_points = {};
+        const val = parseFloat(ev.target.value);
+        this.total_points[ev.target.dataset.uid] = !isNaN(val) ? Math.round(val * 2) / 2 : 0;
+      });
+    });
+
+    // Bind kids mode checkbox changes
+    this.shadowRoot.querySelectorAll('.user-kids-mode-cb').forEach(el => {
+      el.addEventListener('change', (ev) => {
+        if (!this.settings.kids_mode) this.settings.kids_mode = {};
+        const uid = ev.target.dataset?.uid || ev.target.value;
+        if (uid) {
+          if (ev.target.checked) {
+            this.settings.kids_mode[uid] = true;
+          } else {
+            delete this.settings.kids_mode[uid];
+          }
+        }
+      });
     });
 
     if (this._templateModalOpen) {

@@ -24,6 +24,7 @@ class TaskOrganizerProtocol extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this.history = []; 
     this.users = {}; 
+    this.settings = {};
     this.editingEntryId = null; 
     this._unsubEvents = null;
     this.dataLoaded = false;
@@ -66,15 +67,47 @@ class TaskOrganizerProtocol extends HTMLElement {
   }
 
   set hass(hass) {
+    const oldHass = this._hass;
     this._hass = hass;
     if (!this.dataLoaded && hass) { 
       this._mapUsers(); 
       this._fetchData(); 
       this.dataLoaded = true; 
     }
+    const oldSensor = oldHass?.states?.['sensor.task_organizer_settings'];
+    const newSensor = hass?.states?.['sensor.task_organizer_settings'];
+    if (newSensor && newSensor !== oldSensor) {
+      this.render();
+    }
     if (!this._unsubEvents) { 
       this._subscribeToUpdates(); 
     }
+  }
+
+  /**
+   * Retrieves the current settings dictionary from local cache or the HA sensor state.
+   * @returns {Object} Settings dictionary.
+   */
+  _getSettings() {
+    if (this.settings && Object.keys(this.settings).length > 0) {
+      return this.settings;
+    }
+    const sensorAttrs = this._hass?.states?.['sensor.task_organizer_settings']?.attributes;
+    if (sensorAttrs && Object.keys(sensorAttrs).length > 0) {
+      return sensorAttrs;
+    }
+    return this.settings || {};
+  }
+
+  /**
+   * Checks whether the currently logged-in user is configured in Kids Mode.
+   * @returns {boolean} True if the user is in Kids Mode, false otherwise.
+   */
+  _isKid() {
+    const currentUserId = this._hass?.user?.id;
+    if (!currentUserId) return false;
+    const settings = this._getSettings();
+    return settings?.kids_mode?.[currentUserId] === true;
   }
 
   _mapUsers() { 
@@ -89,6 +122,7 @@ class TaskOrganizerProtocol extends HTMLElement {
   _fetchData() { 
     this._hass.callWS({ type: 'task_organizer/get_data' }).then((data) => { 
       this.history = data.history || [];
+      this.settings = data.settings || {};
       this.render(); 
     }); 
   }
@@ -98,10 +132,15 @@ class TaskOrganizerProtocol extends HTMLElement {
     const target = path.find(el => el.classList?.contains('action-btn') || ['btn-edit-save', 'btn-edit-cancel', 'btn-prev-page', 'btn-next-page'].includes(el.id));
     if (!target) return;
     
+    if (this._isKid() && (target.classList?.contains('btn-edit') || target.classList?.contains('btn-delete'))) {
+      this._showToast(this.localize('kids_mode_protocol_edit_blocked'));
+      return;
+    }
+
     const id = target.dataset.id;
     if (target.classList?.contains('btn-edit')) {
       const item = this.history.find(h => h.id == id);
-      if (item) this.shadowRoot.getElementById('modal-history').open(item.id, item, this.users, this._hass);
+      if (item) this.shadowRoot.getElementById('modal-history').open(item.id, item, this.users, this._hass, this.settings);
     } else if (target.classList?.contains('btn-delete')) {
       this._deleteEntry(target.dataset.id);
     } else if (target.id === 'btn-prev-page') {
@@ -114,6 +153,10 @@ class TaskOrganizerProtocol extends HTMLElement {
   }
 
   _onHistorySaved(e) {
+    if (this._isKid()) {
+      this._showToast(this.localize('kids_mode_protocol_edit_blocked'));
+      return;
+    }
     const { entryId, points, userId, timestamp } = e.detail;
     this._hass.callWS({
         type: 'task_organizer/edit_history_item',
@@ -136,6 +179,10 @@ class TaskOrganizerProtocol extends HTMLElement {
    * @param {boolean} [confirmed=false] - Whether deletion was already confirmed.
    */
   _deleteEntry(entryId, confirmed = false) { 
+    if (this._isKid()) {
+      this._showToast(this.localize('kids_mode_protocol_edit_blocked'));
+      return;
+    }
     if (confirmed || confirm(this.localize('confirm_delete'))) { 
       this._hass.callWS({ type: 'task_organizer/delete_history_item', entry_id: entryId }).then(() => this._fetchData());
     } 
@@ -166,6 +213,7 @@ class TaskOrganizerProtocol extends HTMLElement {
     }
 
     const currentUserId = this._hass?.user?.id;
+    const isKid = this._isKid();
     let filtered = (this.history || []).filter(entry => {
       const isReward = entry.type === 'reward' || !!entry.reward_id || (entry.points !== undefined && entry.points < 0);
       const isTask = entry.type === 'task' || (!isReward);
@@ -265,8 +313,10 @@ class TaskOrganizerProtocol extends HTMLElement {
                 </div>
                 <div class="actions">
                   <span class="${badgeClass}">${pointsFormatted}</span>
-                  <button class="action-btn btn-edit" data-id="${entry.id}" title="${this.localize('edit_hover')}"><ha-icon icon="mdi:pencil"></ha-icon></button>
-                  <button class="action-btn btn-delete" data-id="${entry.id}" title="${this.localize('delete_hover')}"><ha-icon icon="mdi:delete"></ha-icon></button>
+                  ${!isKid ? `
+                    <button class="action-btn btn-edit" data-id="${entry.id}" title="${this.localize('edit_hover')}"><ha-icon icon="mdi:pencil"></ha-icon></button>
+                    <button class="action-btn btn-delete" data-id="${entry.id}" title="${this.localize('delete_hover')}"><ha-icon icon="mdi:delete"></ha-icon></button>
+                  ` : ''}
                 </div>
               </div>
             `;

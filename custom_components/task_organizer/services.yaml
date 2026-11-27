@@ -603,3 +603,51 @@ remove_reward_by_name:
       example: "Movie night"
       selector:
         text:
+
+approve_task:
+  name: Approve task
+  description: Approves a pending task completion request submitted by a user in Kids Mode.
+  fields:
+    task_id:
+      name: Task ID (Optional)
+      description: The unique ID of the task to approve.
+      required: false
+      selector:
+        text:
+    task_name:
+      name: Task name (Optional)
+      description: The exact name of the task to approve (used if task_id is not provided).
+      required: false
+      example: "Take out the trash"
+      selector:
+        text:
+    approved_by:
+      name: Approved by (Optional)
+      description: The Home Assistant User-ID, username, or person entity of the approving adult. If omitted, the executing user is used.
+      required: false
+      selector:
+        text:
+
+reject_task:
+  name: Reject task
+  description: Rejects or cancels a pending task completion request submitted by a user in Kids Mode.
+  fields:
+    task_id:
+      name: Task ID (Optional)
+      description: The unique ID of the task to reject.
+      required: false
+      selector:
+        text:
+    task_name:
+      name: Task name (Optional)
+      description: The exact name of the task to reject (used if task_id is not provided).
+      required: false
+      example: "Take out the trash"
+      selector:
+        text:
+    rejected_by:
+      name: Rejected by (Optional)
+      description: The Home Assistant User-ID, username, or person entity rejecting the request. If omitted, the executing user is used.
+      required: false
+      selector:
+        text:

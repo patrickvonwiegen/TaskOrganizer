@@ -3,19 +3,11 @@
 ## [3.0.0]
 
 ### 🚀 New Features
-- **Task Completion Celebration Animation (`task-organizer-card`, `task-organizer-kanban`):** Added a celebratory confirmation dialog. Added a new toggle under settings board.
-- **Household Rewards System:** Introduce a comprehensive rewards system allowing users to redeem accumulated points for custom household rewards
-- **Combined Users Settings:** Redesigned "Benutzer" (Users) settings section consolidating user lifetime point balances and monthly point goals in a unified view.
-- **Rewards Sensor Entity (`sensor.task_organizer_rewards`):** Tracks total, affordable, and redeemable rewards with rich attributes including equal share and approval state.
-- **Services & Events:** Added `redeem_reward` (with `auto_approve` support), `add_reward`, `edit_reward_by_name`, and `remove_reward_by_name` services, alongside `task_organizer_reward_created`, `task_organizer_reward_redeemed`, and `task_organizer_reward_available` events.
-
-### 🐛 Bug Fixes
-
-
-## [2.1.0]
-
-### 🚀 New Features
 - **Adaptive Task Learning & Suggestions (Interval, Points & Assignees):** Displays recommendation banners in the task edit popup between title and navigation tabs when the actual historical completion interval, awarded points, or assignees deviate from the configured values. Fully responsive with mobile-optimized stacked layout to avoid text squishing and button overflow.
+- **Task Completion Celebration Animation (`task-organizer-card`, `task-organizer-kanban`):** Added a celebratory confirmation dialog. Added a new toggle under settings board.
+- **Household Rewards System:** Introduce a rewards system allowing users to redeem accumulated points for custom household rewards.
+- **Kids Mode:** Users marked with Kids Mode cannot independently complete tasks without confirmation from an adult user. Tasks awaiting approval are prominently displayed at the very top of the task list with in-progress blue styling.
+
 
 ### 🐛 Bug Fixes
 - **Due Date Change Detection & Timezone Handling:** Fixed an issue where editing and saving a task without modifying its properties incorrectly logged a due date change in the audit history. Due dates are now compared by their calendar date, preventing false change detections and unwanted date shifting caused by time and timezone offsets.

@@ -212,6 +212,24 @@
       "fields": {
         "reward_name": { "name": "Belohnungsname", "description": "Der exakte Name oder die ID der Belohnung, die entfernt werden soll." }
       }
+    },
+    "approve_task": {
+      "name": "Aufgabe bestätigen / genehmigen",
+      "description": "Bestätigt eine ausstehende Aufgabenabschluss-Anfrage eines Benutzers im Kids Mode.",
+      "fields": {
+        "task_id": { "name": "Aufgaben-ID (Optional)", "description": "Die eindeutige ID der zu bestätigenden Aufgabe." },
+        "task_name": { "name": "Aufgabenname (Optional)", "description": "Der Name der Aufgabe (falls keine ID angegeben ist)." },
+        "approved_by": { "name": "Bestätigt von (Optional)", "description": "Benutzer-ID oder Person-Entität des bestätigenden Erwachsenen." }
+      }
+    },
+    "reject_task": {
+      "name": "Aufgabenanfrage ablehnen / abbrechen",
+      "description": "Lehnt eine ausstehende Aufgabenabschluss-Anfrage eines Benutzers im Kids Mode ab oder bricht sie ab.",
+      "fields": {
+        "task_id": { "name": "Aufgaben-ID (Optional)", "description": "Die eindeutige ID der abzulehnenden Aufgabe." },
+        "task_name": { "name": "Aufgabenname (Optional)", "description": "Der Name der Aufgabe (falls keine ID angegeben ist)." },
+        "rejected_by": { "name": "Abgelehnt von (Optional)", "description": "Benutzer-ID oder Person-Entität des ablehnenden Benutzers." }
+      }
     }
   }
 }
