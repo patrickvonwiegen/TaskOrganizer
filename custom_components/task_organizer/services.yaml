@@ -57,13 +57,14 @@ add_task:
           min: 0
           max: 365
     complexity:
-      name: Points (1-10, Optional)
+      name: Points (Optional)
       description: How many points is it worth?
       required: false
       selector:
         number:
-          min: 1
-          max: 10
+          min: 0.5
+          max: 100
+          step: 0.5
     icon:
       name: Icon (Optional)
       description: An mdi-icon, e.g. mdi:broom
@@ -177,13 +178,14 @@ edit_task_by_name:
           min: 0
           max: 365
     complexity:
-      name: Points (1-10, Optional)
+      name: Points (Optional)
       description: How many points is it worth?
       required: false
       selector:
         number:
-          min: 1
-          max: 10
+          min: 0.5
+          max: 100
+          step: 0.5
     icon:
       name: Icon (Optional)
       description: An mdi-icon, e.g. mdi:broom
@@ -248,13 +250,14 @@ add_template:
           min: 0
           max: 365
     complexity:
-      name: Points (1-10, Optional)
+      name: Points (Optional)
       description: How many points is it worth?
       required: false
       selector:
         number:
-          min: 1
-          max: 10
+          min: 0.5
+          max: 100
+          step: 0.5
     icon:
       name: Icon (Optional)
       description: An mdi-icon, e.g. mdi:broom
@@ -330,13 +333,14 @@ edit_template_by_name:
           min: 0
           max: 365
     complexity:
-      name: Points (1-10, Optional)
+      name: Points (Optional)
       description: How many points is it worth?
       required: false
       selector:
         number:
-          min: 1
-          max: 10
+          min: 0.5
+          max: 100
+          step: 0.5
     icon:
       name: Icon (Optional)
       description: An mdi-icon, e.g. mdi:broom
@@ -347,5 +351,255 @@ edit_template_by_name:
       name: Assignees (Optional)
       description: Who is responsible? (Comma separated user IDs or person.name entities).
       required: false
+      selector:
+        text:
+
+redeem_reward:
+  name: Redeem reward
+  description: Redeems a reward for a user or family, deducting the required points if all conditions are met.
+  fields:
+    reward_name:
+      name: Reward name or ID
+      description: The exact name or ID of the reward to redeem.
+      required: true
+      example: "Movie night"
+      selector:
+        text:
+    user_id:
+      name: User (Optional)
+      description: The HA User-ID or a person.name entity of the redeeming user. Required for individual rewards if multiple users are eligible.
+      required: false
+      selector:
+        text:
+    auto_approve:
+      name: Auto approve
+      description: If true, automatically approves redemption for all participants of family rewards without requiring manual interactive votes. Defaults to true for service calls.
+      required: false
+      default: true
+      selector:
+        boolean:
+
+add_reward:
+  name: Add reward
+  description: Creates a new reward that can be redeemed with earned points.
+  fields:
+    name:
+      name: Reward name
+      description: What is the reward called?
+      required: true
+      example: "Movie night"
+      selector:
+        text:
+    points:
+      name: Required points
+      description: How many points are required to redeem this reward?
+      required: true
+      default: 10
+      selector:
+        number:
+          min: 0.5
+          max: 100000
+          step: 0.5
+    description:
+      name: Description (Optional)
+      description: Additional info about the reward.
+      required: false
+      selector:
+        text:
+    icon:
+      name: Icon (Optional)
+      description: An mdi icon, e.g., mdi:gift
+      required: false
+      default: "mdi:gift"
+      selector:
+        icon:
+    assignees:
+      name: Assignees (Optional)
+      description: Comma-separated user IDs or person entities. If empty, all users are eligible.
+      required: false
+      selector:
+        text:
+    reward_type:
+      name: Reward type (Optional)
+      description: Individual reward (each collects individually) or family reward (points are pooled together).
+      required: false
+      default: "individual"
+      selector:
+        select:
+          options:
+            - label: "Individual"
+              value: "individual"
+            - label: "Family"
+              value: "family"
+    redemption_mode:
+      name: Redemption mode (Optional)
+      description: Single use or multiple redemptions.
+      required: false
+      default: "multiple"
+      selector:
+        select:
+          options:
+            - label: "Single use"
+              value: "single"
+            - label: "Multiple redemptions"
+              value: "multiple"
+    max_redemptions:
+      name: Maximum redemptions (Optional)
+      description: Maximum number of times this reward can be redeemed (leave empty for unlimited).
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 1000
+    cooldown_hours:
+      name: Cooldown hours (Optional)
+      description: Minimum hours to wait between redemptions.
+      required: false
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 8760
+    allowed_weekdays:
+      name: Allowed weekdays (Optional)
+      description: List of weekdays (0=Mon, 1=Tue, ..., 6=Sun) when this reward can be redeemed.
+      required: false
+      selector:
+        object: {}
+    start_time:
+      name: Start time (Optional)
+      description: Time of day from which the reward can be redeemed (e.g., '14:00').
+      required: false
+      selector:
+        time:
+    end_time:
+      name: End time (Optional)
+      description: Time of day until which the reward can be redeemed (e.g., '20:00').
+      required: false
+      selector:
+        time:
+    expires_at:
+      name: Expiration date (Optional)
+      description: Date after which the reward is no longer redeemable (e.g., '2026-12-31').
+      required: false
+      selector:
+        date:
+
+edit_reward_by_name:
+  name: Edit reward
+  description: Edits an existing reward by its exact name or ID.
+  fields:
+    reward_name:
+      name: Reward name or ID
+      description: The exact name or ID of the reward to edit.
+      required: true
+      example: "Movie night"
+      selector:
+        text:
+    new_name:
+      name: New name (Optional)
+      description: The new name for the reward.
+      required: false
+      selector:
+        text:
+    description:
+      name: Description (Optional)
+      description: Additional info.
+      required: false
+      selector:
+        text:
+    points:
+      name: Required points (Optional)
+      description: Updated points required.
+      required: false
+      selector:
+        number:
+          min: 0.5
+          max: 100000
+          step: 0.5
+    icon:
+      name: Icon (Optional)
+      description: Updated icon.
+      required: false
+      selector:
+        icon:
+    assignees:
+      name: Assignees (Optional)
+      description: Comma-separated user IDs or person entities.
+      required: false
+      selector:
+        text:
+    reward_type:
+      name: Reward type (Optional)
+      description: Individual or family.
+      required: false
+      selector:
+        select:
+          options:
+            - label: "Individual"
+              value: "individual"
+            - label: "Family"
+              value: "family"
+    redemption_mode:
+      name: Redemption mode (Optional)
+      description: Single use or multiple redemptions.
+      required: false
+      selector:
+        select:
+          options:
+            - label: "Single use"
+              value: "single"
+            - label: "Multiple redemptions"
+              value: "multiple"
+    max_redemptions:
+      name: Maximum redemptions (Optional)
+      description: Maximum number of times this reward can be redeemed.
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 1000
+    cooldown_hours:
+      name: Cooldown hours (Optional)
+      description: Minimum hours to wait between redemptions.
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 8760
+    allowed_weekdays:
+      name: Allowed weekdays (Optional)
+      description: List of weekdays (0=Mon, ..., 6=Sun).
+      required: false
+      selector:
+        object: {}
+    start_time:
+      name: Start time (Optional)
+      description: Time of day from which redeemable (e.g., '14:00').
+      required: false
+      selector:
+        time:
+    end_time:
+      name: End time (Optional)
+      description: Time of day until which redeemable (e.g., '20:00').
+      required: false
+      selector:
+        time:
+    expires_at:
+      name: Expiration date (Optional)
+      description: Date after which the reward is expired.
+      required: false
+      selector:
+        date:
+
+remove_reward_by_name:
+  name: Remove reward
+  description: Removes a reward by its exact name or ID.
+  fields:
+    reward_name:
+      name: Reward name or ID
+      description: The exact name or ID of the reward to remove.
+      required: true
+      example: "Movie night"
       selector:
         text:

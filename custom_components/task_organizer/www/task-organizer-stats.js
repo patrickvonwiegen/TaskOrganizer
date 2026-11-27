@@ -284,6 +284,8 @@ class TaskOrganizerStats extends HTMLElement {
         
         .actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; } 
         .points-badge { font-weight: bold; color: var(--primary-color); font-size: 14px; margin-right: 8px; } 
+        .points-badge.positive { color: var(--success-color, #4CAF50); }
+        .points-badge.negative { color: var(--error-color, #F44336); } 
         
         .action-btn { background: transparent; border: none; padding: 8px; border-radius: 50%; cursor: pointer; color: var(--secondary-text-color); transition: background-color 0.2s, color 0.2s; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; }
         .action-btn:hover { background-color: var(--divider-color); color: var(--primary-text-color); }
@@ -352,6 +354,7 @@ class TaskOrganizerStats extends HTMLElement {
     const dailyPoints = new Array(daysInMonth).fill(0);
 
     this.history.forEach(h => {
+      if (h.type === 'reward' || h.reward_id || (h.points !== undefined && h.points < 0)) return;
       const d = new Date(h.timestamp);
       // Only count entries from the current month AND after the last reset
       if (d.getMonth() === month && d.getFullYear() === year && h.user_id === userId && (!periodStart || d >= periodStart)) {
@@ -474,6 +477,7 @@ class TaskOrganizerStats extends HTMLElement {
     const periodStart = this.currentPeriodStart ? new Date(this.currentPeriodStart) : null;
     const dailyPoints = new Array(daysInMonth).fill(0);
     this.history.forEach(h => {
+      if (h.type === 'reward' || h.reward_id || (h.points !== undefined && h.points < 0)) return;
       const d = new Date(h.timestamp);
       if (d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear() && h.user_id === userId && (!periodStart || d >= periodStart)) {
         dailyPoints[d.getDate() - 1] += h.points;
@@ -617,6 +621,7 @@ class TaskOrganizerStats extends HTMLElement {
     let maxPoints = 1;
 
     this.history.forEach(h => {
+        if (h.type === 'reward' || h.reward_id || (h.points !== undefined && h.points < 0)) return;
         if (h.user_id === userId) {
             const d = new Date(h.timestamp);
             if (d >= startDate) {

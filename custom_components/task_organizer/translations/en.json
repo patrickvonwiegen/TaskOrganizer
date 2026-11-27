@@ -43,7 +43,8 @@
       "entry_saved": { "name": "Entry saved!" },
       "entry_deleted": { "name": "Entry deleted!" },
       "success": { "name": "Settings successfully saved!" },
-      "templates": { "name": "Templates" }
+      "templates": { "name": "Templates" },
+      "rewards": { "name": "Rewards" }
     },
     "button": {
       "reset_month": { "name": "Finish Month" },
@@ -76,7 +77,7 @@
         "description": { "name": "Description (Optional)", "description": "Additional information." },
         "area": { "name": "Area (Optional)", "description": "In which room/area does the task occur?" },
         "interval": { "name": "Interval (Days, Optional)", "description": "How often should the task be done? 0 for one-time tasks. If not set, the value from the template or default (7) is used." },
-        "complexity": { "name": "Points (1-10, Optional)", "description": "How many points is the task worth?" },
+        "complexity": { "name": "Points (Optional)", "description": "How many points is the task worth?" },
         "icon": { "name": "Icon (Optional)", "description": "An mdi icon, e.g., mdi:broom" },
         "assignees": { "name": "Assignees (Optional)", "description": "Comma-separated user IDs or person entities." },
         "override_overdue_days": { "name": "Days until overdue (Optional)", "description": "Overrides the global setting for the number of days after which this task is considered overdue." },
@@ -114,7 +115,7 @@
         "description": { "name": "Description (Optional)", "description": "Additional information." },
         "area": { "name": "Area (Optional)", "description": "In which room/area does the task occur?" },
         "interval": { "name": "Interval (Days, Optional)", "description": "How often should the task be done?" },
-        "complexity": { "name": "Points (1-10, Optional)", "description": "How many points is the task worth?" },
+        "complexity": { "name": "Points (Optional)", "description": "How many points is the task worth?" },
         "icon": { "name": "Icon (Optional)", "description": "An mdi icon, e.g., mdi:broom" },
         "assignees": { "name": "Assignees (Optional)", "description": "Comma-separated user IDs or person entities." },
         "override_overdue_days": { "name": "Days until overdue (Optional)", "description": "Overrides the global setting." },
@@ -129,7 +130,7 @@
         "description": { "name": "Description (Optional)", "description": "Additional information." },
         "area": { "name": "Area (Optional)", "description": "In which room/area does the task occur?" },
         "interval": { "name": "Interval (Days, Optional)", "description": "How often should the task be done?" },
-        "complexity": { "name": "Points (1-10, Optional)", "description": "How many points is the task worth?" },
+        "complexity": { "name": "Points (Optional)", "description": "How many points is the task worth?" },
         "icon": { "name": "Icon (Optional)", "description": "An mdi icon, e.g., mdi:broom" },
         "assignees": { "name": "Assignees (Optional)", "description": "Comma-separated user IDs or person entities." },
         "subtasks": { "name": "Subtasks (Optional)", "description": "Subtasks for this template." }
@@ -149,6 +150,61 @@
         "template_name": { "name": "Template Name", "description": "The exact name of the template to be edited." },
         "new_name": { "name": "New Name (Optional)", "description": "The new name for the template." },
         "subtasks": { "name": "Subtasks (Optional)", "description": "The updated list of subtasks." }
+      }
+    },
+    "redeem_reward": {
+      "name": "Redeem reward",
+      "description": "Redeems a reward for a user or family, deducting the required points.",
+      "fields": {
+        "reward_name": { "name": "Reward Name", "description": "The exact name or ID of the reward to redeem." },
+        "user_id": { "name": "User (Optional)", "description": "The HA user ID or person entity of the redeeming user." },
+        "auto_approve": { "name": "Auto Approve", "description": "Automatically approves for all participants on family rewards (default: true for service calls)." }
+      }
+    },
+    "add_reward": {
+      "name": "Add reward",
+      "description": "Creates a new reward that can be redeemed with earned points.",
+      "fields": {
+        "name": { "name": "Reward Name", "description": "Name of the reward." },
+        "description": { "name": "Description (Optional)", "description": "Additional information about the reward." },
+        "points": { "name": "Required Points", "description": "Points needed to redeem this reward." },
+        "icon": { "name": "Icon (Optional)", "description": "Icon for the reward." },
+        "assignees": { "name": "Assignees (Optional)", "description": "Eligible users (comma separated)." },
+        "reward_type": { "name": "Reward Type (Optional)", "description": "individual or family." },
+        "redemption_mode": { "name": "Redemption Mode (Optional)", "description": "single or multiple." },
+        "max_redemptions": { "name": "Maximum Redemptions (Optional)", "description": "Limit of redemptions." },
+        "cooldown_hours": { "name": "Cooldown Hours (Optional)", "description": "Cooldown period in hours between redemptions." },
+        "allowed_weekdays": { "name": "Allowed Weekdays (Optional)", "description": "Weekdays when redeemable." },
+        "start_time": { "name": "Start Time (Optional)", "description": "Earliest time of day redeemable." },
+        "end_time": { "name": "End Time (Optional)", "description": "Latest time of day redeemable." },
+        "expires_at": { "name": "Expiration Date (Optional)", "description": "Expiration date." }
+      }
+    },
+    "edit_reward_by_name": {
+      "name": "Edit reward",
+      "description": "Edits an existing reward by its exact name or ID.",
+      "fields": {
+        "reward_name": { "name": "Reward Name", "description": "The exact name or ID of the reward." },
+        "new_name": { "name": "New Name (Optional)", "description": "The updated name." },
+        "description": { "name": "Description (Optional)", "description": "Updated description." },
+        "points": { "name": "Required Points (Optional)", "description": "Updated points needed." },
+        "icon": { "name": "Icon (Optional)", "description": "Updated icon." },
+        "assignees": { "name": "Assignees (Optional)", "description": "Updated assignees." },
+        "reward_type": { "name": "Reward Type (Optional)", "description": "Updated reward type." },
+        "redemption_mode": { "name": "Redemption Mode (Optional)", "description": "Updated redemption mode." },
+        "max_redemptions": { "name": "Maximum Redemptions (Optional)", "description": "Updated maximum redemptions." },
+        "cooldown_hours": { "name": "Cooldown Hours (Optional)", "description": "Updated cooldown." },
+        "allowed_weekdays": { "name": "Allowed Weekdays (Optional)", "description": "Updated allowed weekdays." },
+        "start_time": { "name": "Start Time (Optional)", "description": "Updated start time." },
+        "end_time": { "name": "End Time (Optional)", "description": "Updated end time." },
+        "expires_at": { "name": "Expiration Date (Optional)", "description": "Updated expiration date." }
+      }
+    },
+    "remove_reward_by_name": {
+      "name": "Remove reward",
+      "description": "Removes a reward by its exact name or ID.",
+      "fields": {
+        "reward_name": { "name": "Reward Name", "description": "The exact name or ID of the reward to remove." }
       }
     }
   }

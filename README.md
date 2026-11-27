@@ -20,7 +20,8 @@ Suggestions for improvement or bug reports are welcome.
 * **Calendar View**: A Home Assistant calendar entity (`calendar.task_organizer_calendar`) that displays upcoming, overdue, and completed tasks as full-day events.
 * **Audit Log per Task (History)**: Keep track of every change with a detailed audit log.
 * **Adaptive Task Learning & Suggestions**: Automatically detects deviations between configured intervals, points, or assignees and actual completion history, suggesting optimizations with one click.
-* **Configuration**: Manage global settings, colors, overdue thresholds, suggestion preferences, and task templates. Secure your data by exporting all tasks to a JSON file or importing them back.
+* **Household Rewards**: Redeem accumulated points for custom rewards. Supports individual rewards and family rewards , single or limited redemptions, cooldown periods, allowed weekdays, active time-of-day windows, and seasonal expiration dates. The reward type can be chosen explicitly when configuring rewards.
+* **Configuration**: Manage global settings, colors, overdue thresholds, suggestion preferences, user point balances, and task templates. Secure your data by exporting all tasks to a JSON file or importing them back.
 * **Kanban Board**: Keep track of all your tasks at a glance.
 
 ## Installation
@@ -103,9 +104,28 @@ A list of recently completed tasks with the option to correct or delete entries.
 ```yaml
 type: custom:task-organizer-protocol
 title: "Who did what?"
-filter_by: all      # Options: all (Default all)
+filter_by: all      # Options: all, tasks, rewards, mine, user:[name], !... (Default: all)
 items_per_page: 10  # Number of displayed items
 ```
+
+#### Filter Options for `filter_by`:
+The filter options can be combined with commas and negated with `!`:
+- `all` (default): Shows all completed tasks and redeemed rewards.
+- `tasks`: Shows only completed tasks.
+- `rewards`: Shows only redeemed rewards.
+- `mine` or `current_user`: Shows only entries for the logged-in user.
+- `user:[user_id or name]`: Shows only entries for the specified user (e.g., `user:patrick`).
+- `!tasks`: All entries except tasks (shows only rewards).
+- `!rewards`: All entries except rewards (shows only tasks).
+- `!mine`: Shows entries from all users except the logged-in user.
+
+#### Filter Examples:
+- `filter_by: "tasks"` (Only completed tasks)
+- `filter_by: "rewards"` (Only redeemed rewards)
+- `filter_by: "mine, tasks"` (Only completed tasks by the current user)
+- `filter_by: "mine, rewards"` (Only rewards redeemed by the current user)
+- `filter_by: "!mine, rewards"` (Rewards redeemed by other household members)
+- `filter_by: "user:patrick, tasks"` (Only tasks completed by Patrick)
 
 ### 4. Reports (task-organizer-stats)
 Provides advanced reporting with different views like "Completed Tasks","Goal Setting" and "Heatmap", including monthly point charts and progress tracking.
@@ -124,7 +144,7 @@ show_user_select: true # Allows selecting a specific user
 ```
 
 ### 5. Settings (task-organizer-settings)
-Allows customization of colors, task behavior (overdue thresholds, points distribution), suggestions (deviation thresholds and toggles for intervals, points, and assignees, with separate reset options), data export, and factory resets.
+Allows customization of colors, task behavior (overdue thresholds, points distribution, completion celebration animation toggle), suggestions (deviation thresholds and toggles for intervals, points, and assignees, with separate reset options), data export, and factory resets.
 
 <img width="306" height="784" alt="image" src="https://github.com/user-attachments/assets/712adebe-b78b-4843-a2a6-5cbbf2823a5f" />
 
@@ -157,6 +177,24 @@ zoom: 1.0                # Scales the size of the Kanban board (Default 1.0)
 You can control exactly which columns are displayed and their display order from left to right by providing a comma-separated list to the `visible_columns` parameter. 
 Available options: `due_and_overdue`, `overdue`, `due`, `in_progress`, `paused`, `completed`.
 
+### 7. Rewards (task-organizer-rewards)
+Displays available rewards tailored to the current user, featuring point balances, segmented progress bars, eligibility indicators, and multi-user redemption workflows
+
+**YAML Configuration:**
+```yaml
+type: custom:task-organizer-rewards
+title: "Rewards"            # Custom title for the card (Default: Rewards)
+columns: 1                  # Number of columns for rewards grid: 1-4 (Default: 1)
+items_per_page: 10          # Number of rewards per page (Default: 10, 0 to disable pagination)
+show_points: true           # Shows personal points balance in header (Default: true)
+show_search: true           # Show search icon in header (Default: true)
+sort_by: progress           # Options: progress, redeemable, points, name, due_date (Default: progress)
+sort_order: desc            # Options: desc, asc (Default: desc)
+filter_by: all              # Options: all, individual, family, affordable, unaffordable, redeemable, locked, pending, mine, single, multiple, user:[name], !... (comma-separated, Default: all)
+reward_type: all            # Deprecated fallback: all, individual, family (Default: all)
+show_unaffordable: true     # Shows rewards that cannot yet be afforded (Default: true)
+```
+
 ## Sensors & Entities
 The integration provides the following sensors and entities:
 
@@ -169,6 +207,7 @@ The integration provides the following sensors and entities:
 | `sensor.task_organizer_due_and_overdue_tasks` | Displays the combined number of due and overdue tasks. |
 | `sensor.task_organizer_points` | Shows the current point standings for all users. Perfect for custom visualizations. |
 | `sensor.task_organizer_leaderboard` | Displays the name of the roommate currently in the lead. |
+| `sensor.task_organizer_rewards` | Displays the total number of rewards. Attributes include counts and lists of affordable and redeemable rewards. |
 | `sensor.task_organizer_templates` | Displays the number of available templates. The full template list (including subtasks) is available as JSON in the attributes. |
 | `sensor.task_organizer_settings` | Provides the current configuration (colors, overdue thresholds). |
 
@@ -251,6 +290,38 @@ Edits an existing template by its exact name.
 * **icon**: (Optional) An mdi-icon for the task.
 * **assignees**: (Optional) List of user IDs or person entities.
 * **subtasks**: (Optional) The updated list of subtasks.
+
+### `task_organizer.redeem_reward`
+Redeems a reward.
+* **reward_name**: The exact name or ID of the reward to redeem.
+* **user_id**: (Optional) The user ID or person entity of the redeeming user. Required for individual rewards with multiple eligible users.
+* **auto_approve**: (Optional) If `true`, automatically approves redemption for all participants on family rewards without requiring interactive voting (default: `true` for service calls).
+
+### `task_organizer.add_reward`
+Creates a new reward that can be redeemed with earned points.
+* **name**: Name of the reward.
+* **points**: Required points to redeem (default: 10).
+* **description**: (Optional) Additional info.
+* **icon**: (Optional) An mdi-icon for the reward (e.g., `mdi:gift`).
+* **assignees**: (Optional) List of eligible user IDs or person entities.
+* **reward_type**: (Optional) `individual` (default) or `family`.
+* **redemption_mode**: (Optional) `multiple` (default) or `single`.
+* **max_redemptions**: (Optional) Maximum number of redemptions allowed.
+* **cooldown_hours**: (Optional) Minimum hours to wait between redemptions.
+* **allowed_weekdays**: (Optional) List of weekdays (0=Mon .. 6=Sun) when redeemable.
+* **start_time**: (Optional) Earliest time of day redeemable (e.g., `14:00`).
+* **end_time**: (Optional) Latest time of day redeemable (e.g., `20:00`).
+* **expires_at**: (Optional) Date after which the reward is expired (e.g., `2026-12-31`).
+
+### `task_organizer.edit_reward_by_name`
+Edits an existing reward by its name or ID.
+* **reward_name**: The exact name or ID of the reward to edit.
+* **new_name**: (Optional) The updated name.
+* **description**, **points**, **icon**, **assignees**, **reward_type**, **redemption_mode**, **max_redemptions**, **cooldown_hours**, **allowed_weekdays**, **start_time**, **end_time**, **expires_at**: (Optional) Updated properties.
+
+### `task_organizer.remove_reward_by_name`
+Removes a reward by its exact name or ID.
+* **reward_name**: The exact name or ID of the reward to remove.
 
 ### `task_organizer.reset_monthly_points`
 Manually resets all points to 0 and saves the current month to the history.
@@ -385,6 +456,32 @@ action:
           {{ entry.name }} {{ entry.points }}{{ ", " if not loop.last else "" }}
         {%- endfor -%}
 ```
+
+### task_organizer_reward_created
+Fired when a new reward is created.
+- **reward_id**: Unique ID of the reward.
+- **name**: Name of the reward.
+- **points**: Required points.
+- **reward_type**: `individual` or `family`.
+- **assignees**: List of assigned user IDs (or empty for all).
+
+### task_organizer_reward_redeemed
+Fired whenever a reward is successfully redeemed.
+- **reward_id**: Unique ID of the redeemed reward.
+- **reward_name**: Name of the reward.
+- **user_id**: ID of the user who redeemed it (or `null` for family reward).
+- **user_name**: Display name of the user.
+- **points**: Points deducted.
+- **reward_type**: `individual` or `family`.
+- **redemption_count**: Total number of times this reward has been redeemed.
+
+### task_organizer_reward_available
+Fired when a completed task awards enough points to make a reward newly affordable.
+- **reward_id**: Unique ID of the available reward.
+- **reward_name**: Name of the reward.
+- **points**: Required points.
+- **reward_type**: `individual` or `family`.
+- **user_id**: ID of the user who now qualifies (or `null` for family rewards with combined user points).
 
 
 ## Installation & Data Storage

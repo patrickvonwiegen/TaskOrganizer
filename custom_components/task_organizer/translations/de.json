@@ -43,7 +43,8 @@
       "entry_saved": { "name": "Eintrag gespeichert!" },
       "entry_deleted": { "name": "Eintrag gelöscht!" },
       "success": { "name": "Einstellungen erfolgreich gespeichert!" },
-      "templates": { "name": "Vorlagen" }
+      "templates": { "name": "Vorlagen" },
+      "rewards": { "name": "Belohnungen" }
     },
     "button": {
       "reset_month": { "name": "Monat abschließen" },
@@ -76,7 +77,7 @@
         "description": { "name": "Beschreibung (Optional)", "description": "Zusätzliche Informationen." },
         "area": { "name": "Bereich (Optional)", "description": "In welchem Raum/Bereich fällt die Aufgabe an?" },
         "interval": { "name": "Intervall (Tage, Optional)", "description": "Wie oft muss die Aufgabe erledigt werden? 0 für einmalige Aufgaben. Wenn nicht gesetzt, wird der Wert aus der Vorlage oder der Standard (7) verwendet." },
-        "complexity": { "name": "Punkte (1-10, Optional)", "description": "Wie viele Punkte ist die Aufgabe wert?" },
+        "complexity": { "name": "Punkte (Optional)", "description": "Wie viele Punkte ist die Aufgabe wert?" },
         "icon": { "name": "Icon (Optional)", "description": "Ein mdi-Icon, z.B. mdi:broom" },
         "assignees": { "name": "Bearbeiter (Optional)", "description": "Komma getrennte User-IDs oder person.name Entitäten." },
         "override_overdue_days": { "name": "Tage bis überfällig (optional)", "description": "Überschreibt die globale Einstellung für die Anzahl der Tage, nach denen diese Aufgabe als überfällig gilt." },
@@ -114,7 +115,7 @@
         "description": { "name": "Beschreibung (Optional)", "description": "Zusätzliche Informationen." },
         "area": { "name": "Bereich (Optional)", "description": "In welchem Raum/Bereich fällt die Aufgabe an?" },
         "interval": { "name": "Intervall (Tage, Optional)", "description": "Wie oft muss die Aufgabe erledigt werden?" },
-        "complexity": { "name": "Punkte (1-10, Optional)", "description": "Wie viele Punkte ist die Aufgabe wert?" },
+        "complexity": { "name": "Punkte (Optional)", "description": "Wie viele Punkte ist die Aufgabe wert?" },
         "icon": { "name": "Icon (Optional)", "description": "Ein mdi-Icon, z.B. mdi:broom" },
         "assignees": { "name": "Bearbeiter (Optional)", "description": "Komma getrennte User-IDs oder person.name Entitäten." },
         "override_overdue_days": { "name": "Tage bis überfällig (Optional)", "description": "Überschreibt die globale Einstellung." },
@@ -129,7 +130,7 @@
         "description": { "name": "Beschreibung (Optional)", "description": "Zusätzliche Informationen." },
         "area": { "name": "Bereich (Optional)", "description": "In welchem Raum/Bereich fällt die Aufgabe an?" },
         "interval": { "name": "Intervall (Tage, Optional)", "description": "Wie oft muss die Aufgabe erledigt werden?" },
-        "complexity": { "name": "Punkte (1-10, Optional)", "description": "Wie viele Punkte ist die Aufgabe wert?" },
+        "complexity": { "name": "Punkte (Optional)", "description": "Wie viele Punkte ist die Aufgabe wert?" },
         "icon": { "name": "Icon (Optional)", "description": "Ein mdi-Icon, z.B. mdi:broom" },
         "assignees": { "name": "Bearbeiter (Optional)", "description": "Komma getrennte User-IDs oder person.name Entitäten." },
         "subtasks": { "name": "Unteraufgaben (Optional)", "description": "Unteraufgaben für diese Vorlage." }
@@ -151,10 +152,65 @@
         "description": { "name": "Beschreibung (Optional)", "description": "Zusätzliche Informationen." },
         "area": { "name": "Bereich (Optional)", "description": "In welchem Raum/Bereich fällt die Aufgabe an?" },
         "interval": { "name": "Intervall (Tage, Optional)", "description": "Wie oft muss die Aufgabe erledigt werden?" },
-        "complexity": { "name": "Punkte (1-10, Optional)", "description": "Wie viele Punkte ist die Aufgabe wert?" },
+        "complexity": { "name": "Punkte (Optional)", "description": "Wie viele Punkte ist die Aufgabe wert?" },
         "icon": { "name": "Icon (Optional)", "description": "Ein mdi-Icon, z.B. mdi:broom" },
         "assignees": { "name": "Bearbeiter (Optional)", "description": "Komma getrennte User-IDs oder person.name Entitäten." },
         "subtasks": { "name": "Unteraufgaben (Optional)", "description": "Die aktualisierte Liste der Unteraufgaben." }
+      }
+    },
+    "redeem_reward": {
+      "name": "Belohnung einlösen",
+      "description": "Löst eine Belohnung für eine Person oder die Familie ein und zieht die Punkte ab.",
+      "fields": {
+        "reward_name": { "name": "Belohnungsname", "description": "Der exakte Name oder die ID der Belohnung." },
+        "user_id": { "name": "Benutzer (Optional)", "description": "Die HA User-ID oder person-Entität des einlösenden Benutzers." },
+        "auto_approve": { "name": "Automatisch zustimmen", "description": "Stimmt bei Familienbelohnungen automatisch für alle Teilnehmer zu (Standard: true für Service-Aufrufe)." }
+      }
+    },
+    "add_reward": {
+      "name": "Belohnung anlegen",
+      "description": "Erstellt eine neue Belohnung, die mit erreichten Punkten eingelöst werden kann.",
+      "fields": {
+        "name": { "name": "Belohnungsname", "description": "Name der Belohnung." },
+        "description": { "name": "Beschreibung (Optional)", "description": "Zusätzliche Informationen zur Belohnung." },
+        "points": { "name": "Erforderliche Punkte", "description": "Punkte, die zum Einlösen benötigt werden." },
+        "icon": { "name": "Icon (Optional)", "description": "Icon der Belohnung." },
+        "assignees": { "name": "Zuweisung (Optional)", "description": "Berechtigte Personen (Komma-getrennt)." },
+        "reward_type": { "name": "Art der Belohnung (Optional)", "description": "individual (Einzelbelohnung) oder family (Familienbelohnung)." },
+        "redemption_mode": { "name": "Einlösbarkeit (Optional)", "description": "single (einmalig) oder multiple (mehrfach)." },
+        "max_redemptions": { "name": "Maximale Einlösungen (Optional)", "description": "Maximale Anzahl an Einlösungen." },
+        "cooldown_hours": { "name": "Cooldown (Stunden, Optional)", "description": "Wartezeit in Stunden zwischen Einlösungen." },
+        "allowed_weekdays": { "name": "Erlaubte Wochentage (Optional)", "description": "Wochentage, an denen die Belohnung einlösbar ist." },
+        "start_time": { "name": "Startzeit (Optional)", "description": "Früheste Uhrzeit für die Einlösung." },
+        "end_time": { "name": "Endzeit (Optional)", "description": "Späteste Uhrzeit für die Einlösung." },
+        "expires_at": { "name": "Ablaufdatum (Optional)", "description": "Ablaufdatum der Belohnung." }
+      }
+    },
+    "edit_reward_by_name": {
+      "name": "Belohnung bearbeiten",
+      "description": "Bearbeitet eine bestehende Belohnung anhand ihres exakten Namens oder der ID.",
+      "fields": {
+        "reward_name": { "name": "Belohnungsname", "description": "Der exakte Name oder die ID der Belohnung." },
+        "new_name": { "name": "Neuer Name (Optional)", "description": "Der neue Name." },
+        "description": { "name": "Beschreibung (Optional)", "description": "Aktualisierte Beschreibung." },
+        "points": { "name": "Erforderliche Punkte (Optional)", "description": "Aktualisierte Punkte." },
+        "icon": { "name": "Icon (Optional)", "description": "Aktualisiertes Icon." },
+        "assignees": { "name": "Zuweisung (Optional)", "description": "Aktualisierte Zuweisung." },
+        "reward_type": { "name": "Art der Belohnung (Optional)", "description": "individual oder family." },
+        "redemption_mode": { "name": "Einlösbarkeit (Optional)", "description": "single oder multiple." },
+        "max_redemptions": { "name": "Maximale Einlösungen (Optional)", "description": "Aktualisierte maximale Einlösungen." },
+        "cooldown_hours": { "name": "Cooldown (Stunden, Optional)", "description": "Aktualisierter Cooldown." },
+        "allowed_weekdays": { "name": "Erlaubte Wochentage (Optional)", "description": "Aktualisierte Wochentage." },
+        "start_time": { "name": "Startzeit (Optional)", "description": "Aktualisierte Startzeit." },
+        "end_time": { "name": "Endzeit (Optional)", "description": "Aktualisierte Endzeit." },
+        "expires_at": { "name": "Ablaufdatum (Optional)", "description": "Aktualisiertes Ablaufdatum." }
+      }
+    },
+    "remove_reward_by_name": {
+      "name": "Belohnung entfernen",
+      "description": "Entfernt eine Belohnung anhand ihres exakten Namens oder der ID.",
+      "fields": {
+        "reward_name": { "name": "Belohnungsname", "description": "Der exakte Name oder die ID der Belohnung, die entfernt werden soll." }
       }
     }
   }

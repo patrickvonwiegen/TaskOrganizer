@@ -22,6 +22,7 @@ DEFAULT_ENABLE_POINTS_SUGGESTIONS = True
 DEFAULT_POINTS_DEVIATION_THRESHOLD = 20
 DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS = True
 DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD = 50
+DEFAULT_SHOW_COMPLETION_ANIMATION = True
 
 # Event names
 EVENT_TASK_UPDATED = "task_organizer_updated"
@@ -29,6 +30,9 @@ EVENT_LEADERBOARD_CHANGED = "task_organizer_leaderboard_changed"
 EVENT_TASK_COMPLETED = "task_organizer_task_completed"
 EVENT_TASK_CREATED = "task_organizer_task_created"
 EVENT_RESET = "task_organizer_reset"
+EVENT_REWARD_CREATED = "task_organizer_reward_created"
+EVENT_REWARD_REDEEMED = "task_organizer_reward_redeemed"
+EVENT_REWARD_AVAILABLE = "task_organizer_reward_available"
 
 # WebSocket Command Types
 WS_TYPE_GET_DATA = "task_organizer/get_data"
@@ -46,6 +50,11 @@ WS_TYPE_IMPORT_TASKS = "task_organizer/import_tasks"
 WS_TYPE_ADD_TEMPLATE = "task_organizer/add_template"
 WS_TYPE_EDIT_TEMPLATE = "task_organizer/edit_template"
 WS_TYPE_DELETE_TEMPLATE = "task_organizer/delete_template"
+WS_TYPE_ADD_REWARD = "task_organizer/add_reward"
+WS_TYPE_EDIT_REWARD = "task_organizer/edit_reward"
+WS_TYPE_DELETE_REWARD = "task_organizer/delete_reward"
+WS_TYPE_REDEEM_REWARD = "task_organizer/redeem_reward"
+WS_TYPE_CANCEL_REWARD_REQUEST = "task_organizer/cancel_reward_request"
 WS_TYPE_GET_TASK_AUDIT_LOG = "task_organizer/get_task_audit_log"
 WS_TYPE_CLEAR_AUDIT_LOG = "task_organizer/clear_audit_log"
 
@@ -61,3 +70,7 @@ SERVICE_EDIT_TASK_BY_NAME = "edit_task_by_name"
 SERVICE_ADD_TEMPLATE = "add_template"
 SERVICE_REMOVE_TEMPLATE_BY_NAME = "remove_template_by_name"
 SERVICE_EDIT_TEMPLATE_BY_NAME = "edit_template_by_name"
+SERVICE_REDEEM_REWARD = "redeem_reward"
+SERVICE_ADD_REWARD = "add_reward"
+SERVICE_EDIT_REWARD_BY_NAME = "edit_reward_by_name"
+SERVICE_REMOVE_REWARD_BY_NAME = "remove_reward_by_name"

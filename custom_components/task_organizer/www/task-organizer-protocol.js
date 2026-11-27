@@ -34,7 +34,7 @@ class TaskOrganizerProtocol extends HTMLElement {
   }
 
   static _localize(hass, key) {
-    return localize(hass, key, null, false);
+    return localize(hass, key, null, 'protocol');
   }
 
   localize(key) { return TaskOrganizerProtocol._localize(this._hass, key); }
@@ -157,10 +157,56 @@ class TaskOrganizerProtocol extends HTMLElement {
   render() {
     if (!this.config || !this._hass) return;
     const itemsPerPage = this.config.items_per_page || 10;
-    let filtered = this.history;
-    if (this.config.filter_by === 'mine') filtered = filtered.filter(h => h.user_id === this._hass.user.id);
+
+    let filters = [];
+    if (Array.isArray(this.config.filter_by)) {
+      filters = this.config.filter_by;
+    } else if (typeof this.config.filter_by === 'string' && this.config.filter_by !== 'none' && this.config.filter_by !== 'all') {
+      filters = this.config.filter_by.split(',').map(s => s.trim()).filter(s => s.length > 0);
+    }
+
+    const currentUserId = this._hass?.user?.id;
+    let filtered = (this.history || []).filter(entry => {
+      const isReward = entry.type === 'reward' || !!entry.reward_id || (entry.points !== undefined && entry.points < 0);
+      const isTask = entry.type === 'task' || (!isReward);
+      const isCurrentUser = !!currentUserId && entry.user_id === currentUserId;
+
+      let keep = true;
+      for (const f of filters) {
+        const negate = f.startsWith('!');
+        const filterName = (negate ? f.substring(1) : f).toLowerCase().trim();
+        let match = false;
+
+        if (filterName === 'tasks' || filterName === 'task' || filterName === 'aufgaben' || filterName === 'aufgabe') {
+          match = isTask;
+        } else if (filterName === 'rewards' || filterName === 'reward' || filterName === 'belohnungen' || filterName === 'belohnung') {
+          match = isReward;
+        } else if (filterName === 'mine' || filterName === 'current_user' || filterName === 'ich') {
+          match = isCurrentUser;
+        } else if (filterName.startsWith('user:')) {
+          const target = filterName.substring(5).trim();
+          const userName = (this.users[entry.user_id] || '').toLowerCase();
+          match = (entry.user_id?.toLowerCase() === target || userName === target);
+        } else if (filterName === 'all' || filterName === 'none' || filterName === 'alle') {
+          match = true;
+        } else {
+          match = true; // Unknown filter, ignore
+        }
+
+        if (negate) match = !match;
+
+        if (!match) {
+          keep = false;
+          break;
+        }
+      }
+      return keep;
+    });
 
     const totalPages = Math.max(1, Math.ceil(filtered.length / itemsPerPage));
+    if (this.currentPage > totalPages) {
+      this.currentPage = totalPages;
+    }
     const paginated = filtered.slice((this.currentPage - 1) * itemsPerPage, this.currentPage * itemsPerPage);
 
     this.shadowRoot.innerHTML = `
@@ -169,11 +215,13 @@ class TaskOrganizerProtocol extends HTMLElement {
         .header { font-size: 20px; font-weight: bold; margin-bottom: 10px; }
         .protocol-list { display: flex; flex-direction: column; gap: 10px; }
         .hist-item { display: flex; align-items: center; justify-content: space-between; padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); }
-        .task-name { font-weight: bold; display: block; }
+        .task-name { font-weight: bold; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .meta { font-size: 12px; color: var(--secondary-text-color); }
-        .actions { display: flex; align-items: center; gap: 4px; }
-        .points-badge { font-weight: bold; color: var(--primary-color); margin-right: 8px; }
-        .action-btn { background: transparent; border: none; cursor: pointer; color: var(--secondary-text-color); padding: 8px; border-radius: 50%; width: 40px; height: 40px; }
+        .actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+        .points-badge { font-weight: bold; color: var(--primary-color); margin-right: 8px; font-size: 14px; }
+        .points-badge.positive { color: var(--success-color, #4CAF50); }
+        .points-badge.negative { color: var(--error-color, #F44336); }
+        .action-btn { background: transparent; border: none; cursor: pointer; color: var(--secondary-text-color); padding: 8px; border-radius: 50%; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; }
         .action-btn:hover { background: var(--secondary-background-color); color: var(--primary-text-color); }
         .btn-edit { color: var(--info-color, #2196F3); } 
         .btn-delete { color: var(--error-color, #F44336); }
@@ -194,19 +242,35 @@ class TaskOrganizerProtocol extends HTMLElement {
       <ha-card>
         <div class="header">${this.config.title || this.localize('title')}</div>
         <div class="protocol-list">
-          ${paginated.map(entry => `
-            <div class="hist-item">
-              <div style="flex:1; min-width:0;">
-                <span class="task-name">${entry.task_name}</span>
-                <span class="meta">${new Date(entry.timestamp).toLocaleString()} • ${this.users[entry.user_id] || this.localize('unknown')}</span>
+          ${paginated.length === 0 ? `<div style="text-align: center; color: var(--secondary-text-color); padding: 16px;">${this.localize('empty')}</div>` : ''}
+          ${paginated.map(entry => {
+            const isReward = entry.type === 'reward' || !!entry.reward_id || (entry.points !== undefined && entry.points < 0);
+            const icon = entry.icon || (isReward ? 'mdi:gift-outline' : 'mdi:checkbox-marked-circle-outline');
+            const iconColor = isReward ? 'var(--warning-color, #ff9800)' : 'var(--primary-color)';
+            const title = entry.task_name || entry.reward_name || this.localize('unknown');
+            const pointsVal = parseFloat(entry.points || 0);
+            const pointsFormatted = pointsVal > 0 ? `+${pointsVal}` : `${pointsVal}`;
+            const badgeClass = pointsVal < 0 ? 'points-badge negative' : (pointsVal > 0 ? 'points-badge positive' : 'points-badge');
+            const dateStr = entry.timestamp ? new Date(entry.timestamp).toLocaleString() : '';
+            const userName = this.users[entry.user_id] || this.localize('unknown');
+
+            return `
+              <div class="hist-item">
+                <div style="flex:1; min-width:0; display:flex; align-items:center; gap:10px;">
+                  <ha-icon icon="${icon}" style="--mdc-icon-size: 22px; color: ${iconColor}; flex-shrink:0;"></ha-icon>
+                  <div style="min-width:0; flex:1;">
+                    <span class="task-name">${title}</span>
+                    <span class="meta">${dateStr} • ${userName}</span>
+                  </div>
+                </div>
+                <div class="actions">
+                  <span class="${badgeClass}">${pointsFormatted}</span>
+                  <button class="action-btn btn-edit" data-id="${entry.id}" title="${this.localize('edit_hover')}"><ha-icon icon="mdi:pencil"></ha-icon></button>
+                  <button class="action-btn btn-delete" data-id="${entry.id}" title="${this.localize('delete_hover')}"><ha-icon icon="mdi:delete"></ha-icon></button>
+                </div>
               </div>
-              <div class="actions">
-                <span class="points-badge">+${entry.points}</span>
-                <button class="action-btn btn-edit" data-id="${entry.id}" title="${this.localize('edit_hover')}"><ha-icon icon="mdi:pencil"></ha-icon></button>
-                <button class="action-btn btn-delete" data-id="${entry.id}" title="${this.localize('delete_hover')}"><ha-icon icon="mdi:delete"></ha-icon></button>
-              </div>
-            </div>
-          `).join('')}
+            `;
+          }).join('')}
         </div>
         <div class="pagination">
           <ha-button id="btn-prev-page" ${this.currentPage === 1 ? 'disabled' : ''}>${this.localize('prev')}</ha-button>
@@ -235,7 +299,7 @@ class TaskOrganizerProtocolEditor extends HTMLElement {
           <ha-input label="${this.localize('width_lbl')}" placeholder="100%" value="${this._config.card_width || ''}" configValue="card_width" style="flex:1"></ha-input>
         </div>
         <ha-input label="${this.localize('items_per_page_lbl')}" type="number" value="${this._config.items_per_page || 10}" configValue="items_per_page"></ha-input>
-        <ha-input label="${this.localize('filter_by_lbl')}" placeholder="all, mine" value="${this._config.filter_by || 'all'}" configValue="filter_by"></ha-input>
+        <ha-input label="${this.localize('filter_by_lbl')}" placeholder="${this.localize('filter_by_placeholder') || 'all, tasks, rewards, mine'}" helper="${this.localize('filter_by_helper') || 'Optionen: all, tasks, rewards, mine, user:[name], !...'}" value="${this._config.filter_by || 'all'}" configValue="filter_by" style="width: 100%;"></ha-input>
       </div>
       <style>.card-config ha-input { display: block; margin-bottom: 8px; }</style>`;
     this._rendered = true;

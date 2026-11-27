@@ -4,6 +4,7 @@ await import(`./modals/choice-modal.js?v=${_v}`);
 await import(`./modals/subtask-modal.js?v=${_v}`);
 await import(`./modals/task-modal.js?v=${_v}`);
 await import(`./modals/pause-modal.js?v=${_v}`);
+await import(`./modals/celebration-modal.js?v=${_v}`);
 
 window.customCards = window.customCards || [];
 if (!window.customCards.some(c => c.type === "task-organizer-kanban")) {
@@ -203,6 +204,7 @@ class TaskOrganizerKanban extends HTMLElement {
 
   _onAssignTo(e) {
     const { taskId, userId } = e.detail;
+    const task = this.tasks ? this.tasks[taskId] : null;
     this._hass.callWS({
         type: 'task_organizer/complete_task',
         task_id: taskId,
@@ -210,6 +212,22 @@ class TaskOrganizerKanban extends HTMLElement {
     }).then(() => {
         this._fetchData();
         this._showToast(this.localize('done'));
+        if (this.settings.show_completion_animation !== false && task) {
+          const earned = task.complexity || task.points || 1;
+          const celebrationModal = this.shadowRoot.getElementById('modal-celebration');
+          if (celebrationModal) {
+            celebrationModal.open({
+              title: this.localize('celebration_title'),
+              subtitle: this.localize('celebration_task_completed'),
+              name: task.name,
+              description: task.description || this.localize('celebration_task_completed'),
+              icon: task.icon || 'mdi:checkbox-marked-circle-outline',
+              points: `+${earned} ${this.localize('points') || 'Pkt.'}`,
+              isNegative: false,
+              hass: this._hass
+            });
+          }
+        }
     });
   }
 
@@ -240,6 +258,7 @@ class TaskOrganizerKanban extends HTMLElement {
   }
 
   _completeTask(taskId, completedBy, userPoints) {
+    const task = this.tasks ? this.tasks[taskId] : null;
     const payload = {
         type: 'task_organizer/complete_task',
         task_id: taskId,
@@ -251,6 +270,28 @@ class TaskOrganizerKanban extends HTMLElement {
     this._hass.callWS(payload).then(() => {
         this._fetchData();
         this._showToast(this.localize('done'));
+        if (this.settings.show_completion_animation !== false && task) {
+          const currentUserId = this._hass.user?.id;
+          let earned = task.complexity || task.points || 1;
+          if (userPoints && currentUserId && userPoints[currentUserId] !== undefined) {
+            earned = Math.round((userPoints[currentUserId] / 100 * earned) * 2) / 2;
+          } else if (completedBy && completedBy.length > 1 && currentUserId && completedBy.includes(currentUserId)) {
+            earned = Math.round((earned / completedBy.length) * 2) / 2;
+          }
+          const celebrationModal = this.shadowRoot.getElementById('modal-celebration');
+          if (celebrationModal) {
+            celebrationModal.open({
+              title: this.localize('celebration_title'),
+              subtitle: this.localize('celebration_task_completed'),
+              name: task.name,
+              description: task.description || this.localize('celebration_task_completed'),
+              icon: task.icon || 'mdi:checkbox-marked-circle-outline',
+              points: `+${earned} ${this.localize('points') || 'Pkt.'}`,
+              isNegative: false,
+              hass: this._hass
+            });
+          }
+        }
     }).catch(err => {
         console.error("TaskOrganizer: Error completing task", err);
         this._showToast("Error: " + (err.message || "Unknown error"));
@@ -488,6 +529,7 @@ class TaskOrganizerKanban extends HTMLElement {
             <task-organizer-choice-modal id="modal-choice"></task-organizer-choice-modal>
             <task-organizer-subtask-modal id="modal-subtask"></task-organizer-subtask-modal>
             <task-organizer-pause-modal id="modal-pause"></task-organizer-pause-modal>
+            <task-organizer-celebration-modal id="modal-celebration"></task-organizer-celebration-modal>
         </ha-card>
         `;
         

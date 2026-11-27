@@ -984,7 +984,7 @@ export class TaskOrganizerTaskModal extends HTMLElement {
       description: this.shadowRoot.getElementById('f-description')?.value || "",
       area: this.shadowRoot.getElementById('f-area')?.value || "",
       interval: isOnetime ? 0 : Math.max(1, parseInt(this.shadowRoot.getElementById('f-interval')?.value) || 7),
-      complexity: parseInt(this.shadowRoot.getElementById('f-complexity')?.value) || 5, 
+      complexity: Math.round((parseFloat(this.shadowRoot.getElementById('f-complexity')?.value) || 5) * 2) / 2, 
       icon: this.shadowRoot.getElementById('f-icon-picker')?.value || "mdi:broom",
       category: "Allgemein", 
       assignees: assignees,
@@ -1126,7 +1126,7 @@ export class TaskOrganizerTaskModal extends HTMLElement {
                   
                   <div class="form-row">
                       <ha-input id="f-interval" type="number" min="0" label="${this.localize('interval_lbl')}" class="form-col"></ha-input>
-                      <ha-input id="f-complexity" type="number" label="${this.localize('points_lbl')}" min="1" max="10" class="form-col"></ha-input>
+                      <ha-input id="f-complexity" type="number" label="${this.localize('points_lbl')}" min="0.5" step="0.5" class="form-col"></ha-input>
                   </div>
 
                   <div class="form-row">

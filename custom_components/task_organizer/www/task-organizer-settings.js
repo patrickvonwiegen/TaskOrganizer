@@ -38,11 +38,14 @@ class TaskOrganizerSettings extends HTMLElement {
       points_deviation_threshold: 20,
       enable_assignees_suggestions: true,
       assignees_deviation_threshold: 50,
+      show_completion_animation: true,
       ignored_deviations: {}
     };
     this.tasks = {};
     this.users = {};
     this.templates = {};
+    this.rewards = {};
+    this.total_points = {};
     this.history = [];
     this.points = {};
     this.monthly_history = {};
@@ -56,6 +59,11 @@ class TaskOrganizerSettings extends HTMLElement {
     this._suggestionsOpen = false;
     this._templatesOpen = false;
     this._templateModalOpen = false;
+    this._rewardsOpen = false;
+    this._rewardModalOpen = false;
+    this._editingRewardId = null;
+    this._activeRewardTab = 'tab-reward-general';
+    this._usersOpen = false;
     this._importModalOpen = false;
     this._exportModalOpen = false;
     this._importState = 'initial';
@@ -189,6 +197,8 @@ class TaskOrganizerSettings extends HTMLElement {
       }
       this.tasks = data.tasks || {};
       this.templates = data.templates || {};
+      this.rewards = data.rewards || {};
+      this.total_points = data.total_points || {};
       this.history = data.history || [];
       this.audit_log = data.audit_log || [];
       this.points = data.points || {};
@@ -281,6 +291,12 @@ class TaskOrganizerSettings extends HTMLElement {
       if (!isNaN(val) && val > 0) pointGoals[input.dataset.uid] = val;
     });
 
+    const totalPoints = {};
+    this.shadowRoot.querySelectorAll('.user-total-points-input').forEach(input => {
+      const val = parseFloat(input.value);
+      totalPoints[input.dataset.uid] = !isNaN(val) ? Math.round(val * 2) / 2 : 0;
+    });
+
     // We merge the currently visible values into this.settings first
     ['done', 'due', 'overdue', 'in_progress', 'paused'].forEach(status => {
       const cInput = this.shadowRoot.getElementById(`c-${status}`);
@@ -293,13 +309,15 @@ class TaskOrganizerSettings extends HTMLElement {
       ...this.settings,
       overdue_days: parseInt(this.shadowRoot.getElementById('num-overdue').value),
       full_points_distribution: this.shadowRoot.getElementById('full-points-toggle') ? this.shadowRoot.getElementById('full-points-toggle').checked : false,
+      show_completion_animation: this.shadowRoot.getElementById('completion-animation-toggle') ? this.shadowRoot.getElementById('completion-animation-toggle').checked : (this.settings.show_completion_animation !== false),
       enable_interval_suggestions: this.shadowRoot.getElementById('cb-enable-interval-suggestions') ? this.shadowRoot.getElementById('cb-enable-interval-suggestions').checked : (this.settings.enable_interval_suggestions !== false),
       interval_deviation_threshold: parseInt(this.shadowRoot.getElementById('num-interval-threshold')?.value) || 20,
       enable_points_suggestions: this.shadowRoot.getElementById('cb-enable-points-suggestions') ? this.shadowRoot.getElementById('cb-enable-points-suggestions').checked : (this.settings.enable_points_suggestions !== false),
       points_deviation_threshold: parseInt(this.shadowRoot.getElementById('num-points-threshold')?.value) || 20,
       enable_assignees_suggestions: this.shadowRoot.getElementById('cb-enable-assignees-suggestions') ? this.shadowRoot.getElementById('cb-enable-assignees-suggestions').checked : (this.settings.enable_assignees_suggestions !== false),
       assignees_deviation_threshold: parseInt(this.shadowRoot.getElementById('num-assignees-threshold')?.value) || 50,
-      point_goals: pointGoals
+      point_goals: pointGoals,
+      total_points: totalPoints
     };
 
     this._hass.callWS({ type: 'task_organizer/update_settings', settings: newSettings }).then(() => {
@@ -386,6 +404,24 @@ class TaskOrganizerSettings extends HTMLElement {
    */
   _handleClick(ev) {
     const path = ev.composedPath();
+
+    // Handle reward modal tab navigation
+    const tabBtn = path.find(el => el.classList && el.classList.contains('tab-btn'));
+    if (tabBtn) {
+      ev.stopPropagation();
+      const tabId = tabBtn.getAttribute('data-tab');
+      if (tabId) {
+        this._activeRewardTab = tabId;
+        this.shadowRoot.querySelectorAll('#reward-modal .tab-btn').forEach(b => {
+          b.classList.toggle('active', b.getAttribute('data-tab') === tabId);
+        });
+        this.shadowRoot.querySelectorAll('#reward-modal .tab-content').forEach(c => {
+          c.classList.toggle('active', c.id === tabId);
+        });
+      }
+      return;
+    }
+
     const target = path.find(el =>
       (el.id && (el.id.startsWith('btn-') || el.id.startsWith('toggle-') || el.id === 'theme-toggle' || el.id.endsWith('-toggle'))) ||
       (el.classList && (el.classList.contains('action-btn') || el.classList.contains('subtask-check')))
@@ -419,8 +455,9 @@ class TaskOrganizerSettings extends HTMLElement {
     else if (id === 'suggestions-toggle') { this._suggestionsOpen = !this._suggestionsOpen; this._render(); }
     else if (id === 'ie-toggle') { this._ieOpen = !this._ieOpen; this._render(); }
     else if (id === 'templates-toggle') { this._templatesOpen = !this._templatesOpen; this._render(); }
+    else if (id === 'rewards-toggle') { this._rewardsOpen = !this._rewardsOpen; this._render(); }
+    else if (id === 'users-toggle' || id === 'goals-toggle') { this._usersOpen = !this._usersOpen; this._render(); }
     else if (id === 'adv-toggle') { this._advancedOpen = !this._advancedOpen; this._render(); }
-    else if (id === 'goals-toggle') { this._goalsOpen = !this._goalsOpen; this._render(); }
     else if (id === 'btn-distribute-goals') this._distributeGoals();
     else if (id === 'btn-export-trigger') { this._exportModalOpen = true; this._render(); }
     else if (id === 'btn-export-cancel') { this._exportModalOpen = false; this._render(); }
@@ -432,6 +469,9 @@ class TaskOrganizerSettings extends HTMLElement {
     else if (id === 'btn-add-template') this._openTemplateModal();
     else if (target.classList.contains('btn-edit-template')) this._openTemplateModal(target.dataset.id);
     else if (target.classList.contains('btn-delete-template')) this._deleteTemplate(target.dataset.id);
+    else if (id === 'btn-add-reward') this._openRewardModal();
+    else if (target.classList.contains('btn-edit-reward')) this._openRewardModal(target.dataset.id);
+    else if (target.classList.contains('btn-delete-reward')) this._deleteReward(target.dataset.id);
     else if (id === 'btn-reset') this._triggerReset();
     else if (id === 'btn-clear-history') this._clearHistory();
     else if (id === 'btn-factory') this._factoryReset();
@@ -441,6 +481,11 @@ class TaskOrganizerSettings extends HTMLElement {
     }
     else if (id === 'btn-modal-cancel') this._closeTemplateModal();
     else if (id === 'btn-modal-save') this._saveTemplate();
+    else if (id === 'btn-reward-delete') {
+      if (this._editingRewardId) this._deleteReward(this._editingRewardId);
+    }
+    else if (id === 'btn-reward-cancel') this._closeRewardModal();
+    else if (id === 'btn-reward-save') this._saveReward();
     else if (id === 'toggle-subtasks') this._toggleSection('subtasks-content');
     else if (id === 'btn-add-subtask') this._addSubtask();
     else if (target.classList.contains('btn-del-subtask')) this._removeSubtask(target.dataset.index);
@@ -570,7 +615,7 @@ class TaskOrganizerSettings extends HTMLElement {
       name: this.shadowRoot.getElementById('tmpl-name').value,
       description: this.shadowRoot.getElementById('tmpl-desc').value,
       area: this.shadowRoot.getElementById('tmpl-area').value,
-      complexity: parseInt(this.shadowRoot.getElementById('tmpl-complexity').value),
+      complexity: Math.round((parseFloat(this.shadowRoot.getElementById('tmpl-complexity').value) || 5) * 2) / 2,
       icon: this.shadowRoot.getElementById('tmpl-icon').value,
       interval: parseInt(this.shadowRoot.getElementById('tmpl-interval').value),
       assignees: assignees,
@@ -646,22 +691,191 @@ class TaskOrganizerSettings extends HTMLElement {
   }
 
   /**
+   * Opens the modal for adding or editing a reward.
+   * @param {string|null} id - The reward ID to edit, or null for new.
+   */
+  _openRewardModal(id = null) {
+    this._editingRewardId = id;
+    this._rewardModalOpen = true;
+    this._activeRewardTab = 'tab-reward-general';
+    this._render();
+  }
+
+  /**
+   * Closes the reward editor modal.
+   */
+  _closeRewardModal() {
+    this._rewardModalOpen = false;
+    this._editingRewardId = null;
+    this._render();
+  }
+
+  /**
+   * Saves the reward currently being created or edited via websocket.
+   */
+  _saveReward() {
+    const nameInput = this.shadowRoot.getElementById('reward-name');
+    const pointsInput = this.shadowRoot.getElementById('reward-points');
+    const nameVal = (nameInput?.value ?? nameInput?.getAttribute('value') ?? '').trim();
+    const rawPoints = pointsInput?.value ?? pointsInput?.getAttribute('value');
+    const pointsVal = Math.round(parseFloat(rawPoints) * 2) / 2;
+
+    if (!nameVal) {
+      this._showToast(this.localize('name_lbl') + ' ' + (this.localize('required') || 'erforderlich'));
+      const generalTabBtn = this.shadowRoot.querySelector('#reward-modal .tab-btn[data-tab="tab-reward-general"]');
+      if (generalTabBtn) generalTabBtn.click();
+      nameInput?.focus();
+      return;
+    }
+
+    if (isNaN(pointsVal) || pointsVal <= 0) {
+      this._showToast(this.localize('points_lbl') + ' ' + (this.localize('required') || 'erforderlich'));
+      const generalTabBtn = this.shadowRoot.querySelector('#reward-modal .tab-btn[data-tab="tab-reward-general"]');
+      if (generalTabBtn) generalTabBtn.click();
+      pointsInput?.focus();
+      return;
+    }
+
+    const assignees = [];
+    this.shadowRoot.querySelectorAll('.reward-assignee-cb').forEach(cb => {
+      if (cb.checked) assignees.push(cb.value);
+    });
+
+    const weekdaysSw = this.shadowRoot.getElementById('reward-restrict-weekdays-sw');
+    let allowedWeekdays = null;
+    if (weekdaysSw?.checked) {
+      const checkedDays = [];
+      this.shadowRoot.querySelectorAll('.reward-weekday-cb').forEach(cb => {
+        if (cb.checked) {
+          const rawVal = cb.dataset?.day ?? cb.getAttribute('value') ?? cb.value;
+          const val = parseInt(rawVal);
+          if (!isNaN(val)) {
+            checkedDays.push(val);
+          }
+        }
+      });
+      if (checkedDays.length === 0) {
+        this._showToast(this.localize('select_at_least_one_weekday'));
+        const restrictionsTabBtn = this.shadowRoot.querySelector('#reward-modal .tab-btn[data-tab="tab-reward-restrictions"]');
+        if (restrictionsTabBtn) restrictionsTabBtn.click();
+        return;
+      }
+      allowedWeekdays = checkedDays;
+    }
+
+    const timeSw = this.shadowRoot.getElementById('reward-restrict-time-sw');
+    let startTime = null;
+    let endTime = null;
+    if (timeSw?.checked) {
+      startTime = this.shadowRoot.getElementById('reward-start-time')?.value || null;
+      endTime = this.shadowRoot.getElementById('reward-end-time')?.value || null;
+      if (!startTime && !endTime) {
+        this._showToast(this.localize('specify_at_least_one_time'));
+        const restrictionsTabBtn = this.shadowRoot.querySelector('#reward-modal .tab-btn[data-tab="tab-reward-restrictions"]');
+        if (restrictionsTabBtn) restrictionsTabBtn.click();
+        return;
+      }
+    }
+
+    const expirationSw = this.shadowRoot.getElementById('reward-restrict-expiration-sw');
+    let expiresAt = null;
+    if (expirationSw?.checked) {
+      expiresAt = this.shadowRoot.getElementById('reward-expires-at')?.value || null;
+      if (!expiresAt) {
+        this._showToast(this.localize('specify_expiration_date'));
+        const restrictionsTabBtn = this.shadowRoot.querySelector('#reward-modal .tab-btn[data-tab="tab-reward-restrictions"]');
+        if (restrictionsTabBtn) restrictionsTabBtn.click();
+        return;
+      }
+    }
+
+    const rewardType = this.shadowRoot.querySelector('input[name="reward-type"]:checked')?.value || ((assignees.length === 1) ? 'individual' : 'family');
+    const redemptionMode = this.shadowRoot.querySelector('input[name="reward-mode"]:checked')?.value || 'multiple';
+    const isSingle = redemptionMode === 'single';
+    const maxRedemptionsVal = parseInt(this.shadowRoot.getElementById('reward-max-redemptions')?.value);
+    const cooldownVal = parseFloat(this.shadowRoot.getElementById('reward-cooldown')?.value);
+    const iconVal = this.shadowRoot.getElementById('reward-icon')?.value || 'mdi:gift';
+    const descVal = (this.shadowRoot.getElementById('reward-desc')?.value ?? '').trim();
+
+    const payload = {
+      name: nameVal,
+      description: descVal,
+      points: pointsVal,
+      icon: iconVal,
+      assignees: assignees,
+      reward_type: rewardType,
+      redemption_mode: redemptionMode,
+      max_redemptions: isSingle ? null : (isNaN(maxRedemptionsVal) || maxRedemptionsVal <= 0 ? null : maxRedemptionsVal),
+      cooldown_hours: isSingle ? 0 : (isNaN(cooldownVal) || cooldownVal < 0 ? 0 : cooldownVal),
+      allowed_weekdays: allowedWeekdays,
+      start_time: startTime,
+      end_time: endTime,
+      expires_at: expiresAt,
+    };
+
+    const onSaveSuccess = () => {
+      this._showToast(this.localize('reward_saved'));
+      this._closeRewardModal();
+      this._fetchData();
+    };
+
+    const onSaveError = (err) => {
+      console.error("Failed to save reward:", err);
+      const msg = err?.message || err?.error?.message || err?.code || JSON.stringify(err);
+      this._showToast(`Fehler beim Speichern: ${msg}`);
+    };
+
+    if (this._editingRewardId) {
+      this._hass.callWS({
+        type: 'task_organizer/edit_reward',
+        reward_id: this._editingRewardId,
+        ...payload
+      }).then(onSaveSuccess).catch(onSaveError);
+    } else {
+      this._hass.callWS({
+        type: 'task_organizer/add_reward',
+        ...payload
+      }).then(onSaveSuccess).catch(onSaveError);
+    }
+  }
+
+  /**
+   * Deletes a reward from the backend.
+   * @param {string} id - The ID of the reward.
+   */
+  _deleteReward(id) {
+    if (confirm(this.localize('confirm_delete_reward'))) {
+      if (this._rewardModalOpen) {
+        this._closeRewardModal();
+      }
+      this._hass.callWS({ type: 'task_organizer/delete_reward', reward_id: id })
+        .then(() => {
+          this._showToast(this.localize('reward_deleted'));
+          this._fetchData();
+        });
+    }
+  }
+
+  /**
    * Generates a JSON file containing all tasks and prompts a download.
    */
   _exportTasks() {
-    const exportTasks = this.shadowRoot.getElementById('cb-export-tasks').checked;
-    const exportTemplates = this.shadowRoot.getElementById('cb-export-templates').checked;
-    const exportHistory = this.shadowRoot.getElementById('cb-export-history').checked;
-    const exportAuditLog = this.shadowRoot.getElementById('cb-export-audit-log').checked;
-    const exportSettings = this.shadowRoot.getElementById('cb-export-settings').checked;
+    const exportTasks = this.shadowRoot.getElementById('cb-export-tasks')?.checked;
+    const exportTemplates = this.shadowRoot.getElementById('cb-export-templates')?.checked;
+    const exportRewards = this.shadowRoot.getElementById('cb-export-rewards')?.checked;
+    const exportHistory = this.shadowRoot.getElementById('cb-export-history')?.checked;
+    const exportAuditLog = this.shadowRoot.getElementById('cb-export-audit-log')?.checked;
+    const exportSettings = this.shadowRoot.getElementById('cb-export-settings')?.checked;
 
     let dataToExport = {};
     if (exportTasks) dataToExport.tasks = this.tasks;
     if (exportTemplates) dataToExport.templates = this.templates;
+    if (exportRewards) dataToExport.rewards = this.rewards;
     if (exportAuditLog) dataToExport.audit_log = this.audit_log;
     if (exportHistory) {
       dataToExport.history = this.history;
       dataToExport.points = this.points;
+      dataToExport.total_points = this.total_points;
       dataToExport.monthly_history = this.monthly_history;
       dataToExport.current_month = this.current_month;
       dataToExport.current_period_start = this.current_period_start;
@@ -705,14 +919,17 @@ class TaskOrganizerSettings extends HTMLElement {
 
         let payload = { type: 'task_organizer/import_tasks' };
 
-        if (importedData.tasks || importedData.templates || importedData.history || importedData.settings || importedData.audit_log) {
+        if (importedData.tasks || importedData.templates || importedData.rewards || importedData.history || importedData.settings || importedData.audit_log) {
           if (importedData.tasks) payload.tasks = importedData.tasks;
           if (importedData.templates) payload.templates = importedData.templates;
+          if (importedData.rewards) payload.rewards = importedData.rewards;
+          if (importedData.total_points) payload.total_points = importedData.total_points;
           if (importedData.settings) payload.settings = importedData.settings;
           if (importedData.audit_log) payload.audit_log = importedData.audit_log;
           if (importedData.history) {
             payload.history = importedData.history;
             if (importedData.points) payload.points = importedData.points;
+            if (importedData.total_points) payload.total_points = importedData.total_points;
             if (importedData.monthly_history) payload.monthly_history = importedData.monthly_history;
             if (importedData.current_month) payload.current_month = importedData.current_month;
             if (importedData.current_period_start) payload.current_period_start = importedData.current_period_start;
@@ -791,7 +1008,7 @@ class TaskOrganizerSettings extends HTMLElement {
         .modal { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); z-index: 5000; justify-content: center; align-items: flex-start; padding-top: 120px; padding-bottom: 24px; box-sizing: border-box; overflow-y: auto; } 
         .modal.open { display: flex; } 
         .modal-content { background: var(--card-background-color); color: var(--primary-text-color); padding: 24px; border-radius: 16px; width: fit-content; max-width: calc(100% - 32px); max-height: calc(100vh - 150px); overflow-y: auto; box-shadow: 0px 4px 16px rgba(0,0,0,0.5); display: flex; flex-direction: column; gap: 16px; margin: 0 16px; box-sizing: border-box; }
-        #template-modal .modal-content { width: 550px; }
+        #template-modal .modal-content, #reward-modal .modal-content { width: 550px; }
         .modal-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 24px; }
         .modal-footer-left { display: flex; align-items: center; }
         .modal-footer-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
@@ -799,15 +1016,16 @@ class TaskOrganizerSettings extends HTMLElement {
         .btn-danger ha-icon { --mdc-icon-size: 18px; margin-right: 4px; }
         @media (max-width: 768px), (max-height: 768px) {
           .modal { padding-top: 16px; padding-bottom: 16px; }
-          .modal-content, #template-modal .modal-content { max-height: calc(100vh - 32px); }
+          .modal-content, #template-modal .modal-content, #reward-modal .modal-content { max-height: calc(100vh - 32px); }
         }
         @media (max-width: 768px) {
-          .modal-content, #template-modal .modal-content { padding: 16px; width: calc(100% - 32px); max-width: calc(100% - 32px); margin: 0 16px; border-radius: 16px; }
+          .modal-content, #template-modal .modal-content, #reward-modal .modal-content { padding: 16px; width: calc(100% - 32px); max-width: calc(100% - 32px); margin: 0 16px; border-radius: 16px; }
         }
         .form-label { font-size: 14px; font-weight: 500; color: var(--primary-text-color); margin-bottom: 4px; display: block; } 
         .form-row { display: flex; gap: 16px; width: 100%; box-sizing: border-box; }
-        .form-col { flex: 1; min-width: 0; width: 100%; }
+        .form-col, ha-icon-picker.form-col { flex: 1; min-width: 0; width: 100%; display: block; box-sizing: border-box; }
         .templates-header { display: flex; justify-content: space-between; align-items: center; }
+        .scrollable-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-height: 350px; overflow-y: auto; padding-right: 4px; }
         .template-card { display: flex; align-items: center; justify-content: space-between; background: var(--card-background-color); padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); }
         .template-info { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
         .template-text { flex: 1; min-width: 0; }
@@ -817,6 +1035,31 @@ class TaskOrganizerSettings extends HTMLElement {
         .template-actions { display: flex; gap: 0; align-items: center; }
         .templates-desc { font-size: 14px; color: var(--secondary-text-color); margin: 0; }
         .no-templates-msg { text-align: center; color: var(--secondary-text-color); padding: 10px; }
+        .rewards-header { display: flex; justify-content: space-between; align-items: center; }
+        .reward-card { display: flex; align-items: center; justify-content: space-between; background: var(--card-background-color); padding: 12px; border-radius: 8px; border: 1px solid var(--divider-color); gap: 12px; }
+        .reward-info { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
+        .reward-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+        .reward-name { font-weight: bold; font-size: 15px; display: flex; align-items: center; gap: 6px; overflow: hidden; }
+        .reward-name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .reward-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        .reward-badge { font-size: 11px; padding: 2px 8px; border-radius: 12px; background: var(--secondary-background-color); color: var(--secondary-text-color); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
+        .reward-badge-points { background: rgba(33, 150, 243, 0.15); color: var(--primary-color, #2196F3); font-weight: bold; }
+        .reward-badge-family { background: rgba(76, 175, 80, 0.15); color: var(--success-color, #4CAF50); }
+        .reward-badge-individual { background: rgba(156, 39, 176, 0.15); color: #9C27B0; }
+        .reward-actions { display: flex; gap: 0; align-items: center; }
+        .no-rewards-msg { text-align: center; color: var(--secondary-text-color); padding: 10px; }
+        .user-grid { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+        .user-row { display: grid; grid-template-columns: 1fr 100px 100px; align-items: center; gap: 12px; }
+        .user-row-header { font-size: 12px; font-weight: bold; color: var(--secondary-text-color); padding-bottom: 4px; border-bottom: 1px solid var(--divider-color); }
+        .user-row input[type="number"] { width: 100%; box-sizing: border-box; }
+        .radio-group { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+        .radio-option { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 14px; color: var(--primary-text-color); }
+        .radio-option input[type="radio"] { margin: 0; cursor: pointer; }
+        .weekdays-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+        @media (max-width: 600px) {
+          .user-row { grid-template-columns: 1fr 80px 80px; gap: 6px; }
+          .weekdays-grid { grid-template-columns: repeat(4, 1fr); }
+        }
         .icon-button { padding: 0; background: transparent; border: none; cursor: pointer; color: var(--primary-text-color); border-radius: 50%; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; transition: background-color 0.2s, transform 0.1s; flex-shrink: 0; }
         .icon-button:hover { background-color: var(--secondary-background-color); }
         .add-button { background: var(--primary-color, #2196F3) !important; color: white !important; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
@@ -834,8 +1077,8 @@ class TaskOrganizerSettings extends HTMLElement {
         }
         .action-btn { background: transparent; border: none; padding: 8px; border-radius: 50%; cursor: pointer; color: var(--secondary-text-color); transition: background-color 0.2s, color 0.2s; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; }
         .action-btn:hover { background-color: var(--divider-color); color: var(--primary-text-color); }
-        .btn-edit-template { color: var(--info-color, #2196F3); } 
-        .btn-delete-template { color: var(--error-color, #F44336); } 
+        .btn-edit-template, .btn-edit-reward { color: var(--info-color, #2196F3); } 
+        .btn-delete-template, .btn-delete-reward { color: var(--error-color, #F44336); } 
         /* Specific button colors */
         .collapsible-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; cursor: pointer; border-top: 1px solid var(--divider-color); margin-top: 8px; color: var(--primary-text-color); font-weight: 500; }
         .collapsible-content { display: none; flex-direction: column; gap: 16px; padding: 8px 0 16px 0; }
@@ -849,6 +1092,15 @@ class TaskOrganizerSettings extends HTMLElement {
         .goal-indicator-wrapper { display: flex; align-items: center; width: 100px; height: 10px; background: linear-gradient(to right, #cc0000, red, orange 50%, green, #007300); border-radius: 5px; position: relative; margin-left: 10px; cursor: pointer; }
         .goal-indicator-ideal { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; background-color: var(--primary-text-color); transform: translateX(-50%); z-index: 1; }
         .goal-indicator-current { position: absolute; top: 50%; width: 8px; height: 8px; background-color: white; border: 1px solid var(--primary-text-color); border-radius: 50%; transform: translate(-50%, -50%); z-index: 2; box-shadow: 0 1px 2px rgba(0,0,0,0.5); transition: left 0.15s ease-out; }
+        .tabs-nav-container { display: flex; align-items: center; border-bottom: 1px solid var(--divider-color); margin-bottom: 16px; position: relative; }
+        .tabs-scroll { display: flex; overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none; gap: 8px; width: 100%; }
+        .tabs-scroll::-webkit-scrollbar { display: none; }
+        .tab-btn { display: flex; align-items: center; justify-content: center; gap: 6px; flex: 1; padding: 10px 8px; background: transparent; border: none; border-bottom: 2px solid transparent; cursor: pointer; color: var(--secondary-text-color); font-size: 13px; font-weight: 500; transition: color 0.2s, border-color 0.2s; --mdc-icon-size: 18px; }
+        .tab-btn:hover { color: var(--primary-text-color); }
+        .tab-btn.active { color: var(--primary-color, #2196F3); border-bottom-color: var(--primary-color, #2196F3); font-weight: bold; }
+        .tab-content { display: none; flex-direction: column; gap: 16px; }
+        .tab-content.active { display: flex; }
+        .assignees-container { display: flex; flex-direction: column; gap: 8px; max-height: 180px; overflow-y: auto; padding-top: 4px; }
       </style>
     `;
   }
@@ -865,6 +1117,11 @@ class TaskOrganizerSettings extends HTMLElement {
     const displayTitle = this._config.title || this.localize('title');
     const showAdvanced = this._config.show_advanced === true;
     const template = this._editingTemplateId ? this.templates[this._editingTemplateId] : null;
+    const reward = this._editingRewardId ? this.rewards[this._editingRewardId] : null;
+    const hasWeekdayRestriction = Boolean(reward?.allowed_weekdays && Array.isArray(reward.allowed_weekdays) && reward.allowed_weekdays.length > 0);
+    const hasTimeRestriction = Boolean(reward?.start_time || reward?.end_time);
+    const hasExpiration = Boolean(reward?.expires_at);
+    const currentRewardType = reward ? (reward.reward_type || ((!reward.assignees || reward.assignees.length === 0 || reward.assignees.length > 1) ? 'family' : 'individual')) : 'individual';
 
     const requiredPoints = this._getRequiredPoints();
 
@@ -941,6 +1198,10 @@ class TaskOrganizerSettings extends HTMLElement {
               <div style="display: flex; justify-content: space-between; align-items: center;">
                 <span style="font-size: 14px; color: var(--primary-text-color);">${this.localize('full_points_distribution')}</span>
                 <ha-switch id="full-points-toggle" ${this.settings.full_points_distribution === true ? 'checked' : ''}></ha-switch>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-size: 14px; color: var(--primary-text-color);">${this.localize('show_completion_animation')}</span>
+                <ha-switch id="completion-animation-toggle" ${this.settings.show_completion_animation !== false ? 'checked' : ''}></ha-switch>
               </div>
             </div>
           </div>
@@ -1045,7 +1306,7 @@ class TaskOrganizerSettings extends HTMLElement {
                 <ha-icon icon="mdi:plus"></ha-icon>
               </button>
             </div>
-            <div id="template-list" style="display: flex; flex-direction: column; gap: 8px; margin-top: 10px;">
+            <div id="template-list" class="scrollable-list">
               ${Object.values(this.templates).length > 0 ? Object.values(this.templates).map(t => {
       const descTooltip = t.description ? t.description.replace(/"/g, '&quot;') : "";
       let subtaskTooltip = "";
@@ -1081,26 +1342,132 @@ class TaskOrganizerSettings extends HTMLElement {
         </div>
 
         <div class="section-card">
-          <div class="section-header" id="goals-toggle">
+          <div class="section-header" id="rewards-toggle">
             <div class="section-title">
-              <ha-icon icon="${this._goalsOpen ? 'mdi:chevron-up' : 'mdi:chevron-right'}"></ha-icon>
-              <span>${this.localize('point_goals')}</span>
+              <ha-icon icon="${this._rewardsOpen ? 'mdi:chevron-up' : 'mdi:chevron-right'}"></ha-icon>
+              <span>${this.localize('rewards')}</span>
             </div>
-            <div style="display: ${this._goalsOpen ? 'flex' : 'none'}; align-items: center;" @click="ev => ev.stopPropagation()">
+          </div>
+          <div class="section-content ${this._rewardsOpen ? 'open' : ''}" id="rewards-content">
+            <div class="rewards-header">
+              <p class="templates-desc">${this.localize('rewards_desc')}</p>
+              <button class="icon-button add-button" id="btn-add-reward" title="${this.localize('add_reward')}">
+                <ha-icon icon="mdi:plus"></ha-icon>
+              </button>
+            </div>
+            <div id="reward-list" class="scrollable-list">
+              ${(() => {
+                const activeRewards = Object.values(this.rewards).filter(r => !(r.redemption_mode === 'single' && (r.redemption_count || 0) >= 1));
+                if (activeRewards.length === 0) return `<div class="no-rewards-msg">${this.localize('no_rewards')}</div>`;
+                return activeRewards.map(r => {
+                  const descTooltip = r.description ? r.description.replace(/"/g, '&quot;') : "";
+                  const isFamily = r.reward_type === 'family';
+                  const assigneeNames = r.assignees && r.assignees.length > 0
+                    ? r.assignees.map(uid => this.users[uid] || uid).join(', ')
+                    : '';
+                  return `
+                  <div class="reward-card">
+                    <div class="reward-info">
+                      <ha-icon icon="${r.icon || 'mdi:gift'}"></ha-icon>
+                      <div class="reward-text">
+                        <div class="reward-name">
+                          <span ${descTooltip ? `title="${descTooltip}"` : 'style="cursor: default;"'}>${r.name}</span>
+                        </div>
+                        <div class="reward-badges">
+                          <span class="reward-badge reward-badge-points">
+                            <ha-icon icon="mdi:star" style="--mdc-icon-size: 12px;"></ha-icon>
+                            ${r.points} ${this.localize('points_lbl')}
+                          </span>
+                          <span class="reward-badge ${isFamily ? 'reward-badge-family' : 'reward-badge-individual'}">
+                            <ha-icon icon="${isFamily ? 'mdi:account-group' : 'mdi:account'}" style="--mdc-icon-size: 12px;"></ha-icon>
+                            ${isFamily ? this.localize('reward_type_family') : this.localize('reward_type_individual')}
+                          </span>
+                          ${assigneeNames ? `
+                            <span class="reward-badge" title="${assigneeNames}">
+                              <ha-icon icon="mdi:account-multiple-outline" style="--mdc-icon-size: 12px;"></ha-icon>
+                              ${assigneeNames}
+                            </span>
+                          ` : ''}
+                          ${r.redemption_mode === 'single' ? `
+                            <span class="reward-badge">
+                              <ha-icon icon="mdi:numeric-1-circle-outline" style="--mdc-icon-size: 12px;"></ha-icon>
+                              ${this.localize('redemption_mode_single')}
+                            </span>
+                          ` : ''}
+                          ${r.redemption_mode !== 'single' && r.max_redemptions ? `
+                            <span class="reward-badge">
+                              ${this.localize('redeemed_count', { count: `${r.redemption_count || 0}/${r.max_redemptions}` })}
+                            </span>
+                          ` : ''}
+                          ${r.redemption_mode !== 'single' && r.cooldown_hours > 0 ? `
+                            <span class="reward-badge">
+                              <ha-icon icon="mdi:timer-sand" style="--mdc-icon-size: 12px;"></ha-icon>
+                              ${r.cooldown_hours}h
+                            </span>
+                          ` : ''}
+                          ${r.allowed_weekdays && r.allowed_weekdays.length > 0 && r.allowed_weekdays.length < 7 ? `
+                            <span class="reward-badge">
+                              <ha-icon icon="mdi:calendar-week" style="--mdc-icon-size: 12px;"></ha-icon>
+                              ${r.allowed_weekdays.map(d => this.localize(['weekday_mon', 'weekday_tue', 'weekday_wed', 'weekday_thu', 'weekday_fri', 'weekday_sat', 'weekday_sun'][d])).join(', ')}
+                            </span>
+                          ` : ''}
+                          ${r.start_time || r.end_time ? `
+                            <span class="reward-badge">
+                              <ha-icon icon="mdi:clock-outline" style="--mdc-icon-size: 12px;"></ha-icon>
+                              ${r.start_time || ''} - ${r.end_time || ''}
+                            </span>
+                          ` : ''}
+                          ${r.expires_at ? `
+                            <span class="reward-badge">
+                              <ha-icon icon="mdi:calendar-clock" style="--mdc-icon-size: 12px;"></ha-icon>
+                              ${r.expires_at}
+                            </span>
+                          ` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div class="reward-actions">
+                      <button class="action-btn btn-edit-reward" data-id="${r.id}" title="${this.localize('edit_reward_hover')}"><ha-icon icon="mdi:pencil"></ha-icon></button>
+                      <button class="action-btn btn-delete-reward" data-id="${r.id}" title="${this.localize('delete_reward_hover')}"><ha-icon icon="mdi:delete"></ha-icon></button>
+                    </div>
+                  </div>
+                `;}).join('');
+              })()}
+            </div>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-header" id="users-toggle">
+            <div class="section-title">
+              <ha-icon icon="${this._usersOpen ? 'mdi:chevron-up' : 'mdi:chevron-right'}"></ha-icon>
+              <span>${this.localize('users')}</span>
+            </div>
+            <div style="display: ${this._usersOpen ? 'flex' : 'none'}; align-items: center;" @click="ev => ev.stopPropagation()">
               <div id="btn-distribute-goals" class="goal-indicator-wrapper" title="${this.localize('goal_indicator_tooltip', { ideal: requiredPoints.toFixed(1), current: currentGoals })}">
                 <div class="goal-indicator-ideal"></div>
                 <div class="goal-indicator-current" style="left: ${indicatorPercent}%;"></div>
               </div>
             </div>
           </div>
-          <div class="section-content ${this._goalsOpen ? 'open' : ''}" id="goals-content">
-            ${Object.entries(this.users).map(([uid, name]) => `
-              <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span style="font-weight: 500; font-size: 14px; color: var(--primary-text-color);">${name}</span>
-                <input type="number" class="user-goal-input" data-uid="${uid}" min="0" 
-                       value="${this.settings.point_goals?.[uid] || ''}" placeholder="0">
+          <div class="section-content ${this._usersOpen ? 'open' : ''}" id="users-content">
+            <p class="templates-desc" style="margin-bottom: 8px;">${this.localize('users_desc')}</p>
+            <div class="user-grid">
+              <div class="user-row user-row-header">
+                <span>${this.localize('user')}</span>
+                <span style="text-align: center;">${this.localize('total_points')}</span>
+                <span style="text-align: center;">${this.localize('point_goals')}</span>
               </div>
-            `).join('')}
+              ${Object.entries(this.users).map(([uid, name]) => `
+                <div class="user-row">
+                  <span style="font-weight: 500; font-size: 14px; color: var(--primary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${name}</span>
+                  <input type="number" class="user-total-points-input" data-uid="${uid}" min="0" step="0.5"
+                         value="${this.total_points?.[uid] ?? 0}" placeholder="0" title="${this.localize('total_points')}">
+                  <input type="number" class="user-goal-input" data-uid="${uid}" min="0" 
+                         value="${this.settings.point_goals?.[uid] || ''}" placeholder="0" title="${this.localize('point_goals')}">
+                </div>
+              `).join('')}
+            </div>
           </div>
         </div>
 
@@ -1133,7 +1500,7 @@ class TaskOrganizerSettings extends HTMLElement {
               
               <div class="form-row">
                   <ha-input id="tmpl-interval" type="number" label="${this.localize('interval_lbl')}" class="form-col" value="${template?.interval ?? 7}"></ha-input>
-                  <ha-input id="tmpl-complexity" type="number" label="${this.localize('points_lbl')}" min="1" max="10" value="${template?.complexity || 5}" class="form-col"></ha-input>
+                  <ha-input id="tmpl-complexity" type="number" label="${this.localize('points_lbl')}" min="0.5" step="0.5" value="${template?.complexity || 5}" class="form-col"></ha-input>
               </div>
 
               <div class="form-row">
@@ -1186,6 +1553,143 @@ class TaskOrganizerSettings extends HTMLElement {
         </div>
       </div>
 
+      <div id="reward-modal" class="modal ${this._rewardModalOpen ? 'open' : ''}">
+        <div class="modal-content">
+            <h2>${this._editingRewardId ? this.localize('edit_reward') : this.localize('add_reward')}</h2>
+            
+            <div class="tabs-nav-container">
+              <div class="tabs-scroll" id="reward-tabs-scroll">
+                <button class="tab-btn ${(this._activeRewardTab || 'tab-reward-general') === 'tab-reward-general' ? 'active' : ''}" data-tab="tab-reward-general">
+                  <ha-icon icon="mdi:information-outline"></ha-icon>
+                  <span>${this.localize('tab_general')}</span>
+                </button>
+                <button class="tab-btn ${this._activeRewardTab === 'tab-reward-redemption' ? 'active' : ''}" data-tab="tab-reward-redemption">
+                  <ha-icon icon="mdi:gift-outline"></ha-icon>
+                  <span>${this.localize('tab_redemption')}</span>
+                </button>
+                <button class="tab-btn ${this._activeRewardTab === 'tab-reward-restrictions' ? 'active' : ''}" data-tab="tab-reward-restrictions">
+                  <ha-icon icon="mdi:clock-alert-outline"></ha-icon>
+                  <span>${this.localize('tab_restrictions')}</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Tab 1: Allgemein (Name, Beschreibung, Punkte, Icon, Bearbeiter) -->
+            <div class="tab-content ${(this._activeRewardTab || 'tab-reward-general') === 'tab-reward-general' ? 'active' : ''}" id="tab-reward-general">
+              <div style="display: flex; flex-direction: column; gap: 8px;">
+                <ha-input id="reward-name" label="${this.localize('reward_name')}" value="${reward?.name || ''}"></ha-input>
+                <ha-input id="reward-desc" label="${this.localize('desc_lbl')}" value="${reward?.description || ''}"></ha-input>
+              </div>
+              
+              <div class="form-row">
+                  <ha-input id="reward-points" type="number" label="${this.localize('points_lbl')}" min="0.5" step="0.5" value="${reward?.points ?? 10}" class="form-col"></ha-input>
+                  <ha-icon-picker id="reward-icon" label="${this.localize('icon_lbl')}" value="${reward?.icon || 'mdi:gift'}" class="form-col" required></ha-icon-picker>
+              </div>
+
+              <div>
+                <label class="form-label">${this.localize('reward_type_lbl')}</label>
+                <div class="radio-group" style="margin-bottom: 8px;">
+                  <label class="radio-option">
+                    <input type="radio" name="reward-type" value="individual" ${currentRewardType === 'individual' ? 'checked' : ''}>
+                    <span><strong>${this.localize('reward_type_individual')}</strong> <span style="font-size: 12px; color: var(--secondary-text-color);">(${this.localize('reward_type_individual_desc')})</span></span>
+                  </label>
+                  <label class="radio-option">
+                    <input type="radio" name="reward-type" value="family" ${currentRewardType === 'family' ? 'checked' : ''}>
+                    <span><strong>${this.localize('reward_type_family')}</strong> <span style="font-size: 12px; color: var(--secondary-text-color);">(${this.localize('reward_type_family_desc')})</span></span>
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                  <label class="form-label">${this.localize('assignees_lbl')}</label>
+                  <div style="font-size: 11px; color: var(--secondary-text-color); margin-bottom: 6px;">
+                    ${this.localize('reward_assignees_hint')}
+                  </div>
+                  <div class="assignees-container">
+                      ${Object.entries(this.users).map(([uid, name]) => {
+                        const isChecked = reward?.assignees?.includes(uid) || false;
+                        return renderCheckbox({ label: name, className: 'reward-assignee-cb', value: uid, checked: isChecked });
+                      }).join('')}
+                  </div>
+              </div>
+            </div>
+
+            <!-- Tab 2: Einlösen (Einlösbarkeit, Maximale Einlösungen, Cooldown) -->
+            <div class="tab-content ${this._activeRewardTab === 'tab-reward-redemption' ? 'active' : ''}" id="tab-reward-redemption">
+              <div>
+                  <label class="form-label">${this.localize('redemption_mode_lbl')}</label>
+                  <div class="radio-group">
+                    <label class="radio-option">
+                      <input type="radio" name="reward-mode" value="multiple" ${(!reward || reward.redemption_mode !== 'single') ? 'checked' : ''}>
+                      <span>${this.localize('redemption_mode_multiple')}</span>
+                    </label>
+                    <label class="radio-option">
+                      <input type="radio" name="reward-mode" value="single" ${reward?.redemption_mode === 'single' ? 'checked' : ''}>
+                      <span>${this.localize('redemption_mode_single')}</span>
+                    </label>
+                  </div>
+              </div>
+
+              <div class="form-row" id="reward-multiple-options" style="display: ${reward?.redemption_mode === 'single' ? 'none' : 'flex'};">
+                  <ha-input id="reward-max-redemptions" type="number" min="1" label="${this.localize('max_redemptions_lbl')}" placeholder=" " value="${reward?.max_redemptions || ''}" class="form-col"></ha-input>
+                  <ha-input id="reward-cooldown" type="number" min="0" step="any" label="${this.localize('cooldown_hours_lbl')}" value="${reward?.cooldown_hours ?? 0}" class="form-col"></ha-input>
+              </div>
+            </div>
+
+            <!-- Tab 3: Einschränkungen (Erlaubte Wochentage, Zeitfenster, Ablaufdatum) -->
+            <div class="tab-content ${this._activeRewardTab === 'tab-reward-restrictions' ? 'active' : ''}" id="tab-reward-restrictions">
+              <div style="display: flex; flex-direction: column; gap: 8px;">
+                ${renderSwitch({ id: 'reward-restrict-weekdays-sw', label: this.localize('restrict_weekdays_lbl'), checked: hasWeekdayRestriction })}
+                <div id="reward-weekdays-container" style="display: ${hasWeekdayRestriction ? 'block' : 'none'}; padding-top: 4px;">
+                  <div class="weekdays-grid">
+                      ${[
+                        { id: 0, key: 'weekday_mon' },
+                        { id: 1, key: 'weekday_tue' },
+                        { id: 2, key: 'weekday_wed' },
+                        { id: 3, key: 'weekday_thu' },
+                        { id: 4, key: 'weekday_fri' },
+                        { id: 5, key: 'weekday_sat' },
+                        { id: 6, key: 'weekday_sun' }
+                      ].map(d => {
+                        const isChecked = reward?.allowed_weekdays ? reward.allowed_weekdays.includes(d.id) : true;
+                        return renderCheckbox({ label: this.localize(d.key), className: 'reward-weekday-cb', value: d.id, data: { day: d.id }, checked: isChecked });
+                      }).join('')}
+                  </div>
+                </div>
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 8px;">
+                ${renderSwitch({ id: 'reward-restrict-time-sw', label: this.localize('restrict_time_window_lbl'), checked: hasTimeRestriction })}
+                <div id="reward-time-container" style="display: ${hasTimeRestriction ? 'flex' : 'none'}; padding-top: 4px;" class="form-row">
+                  <ha-input id="reward-start-time" type="time" label="${this.localize('start_time_lbl')}" value="${reward?.start_time || ''}" class="form-col"></ha-input>
+                  <ha-input id="reward-end-time" type="time" label="${this.localize('end_time_lbl')}" value="${reward?.end_time || ''}" class="form-col"></ha-input>
+                </div>
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 8px;">
+                ${renderSwitch({ id: 'reward-restrict-expiration-sw', label: this.localize('restrict_expiration_lbl'), checked: hasExpiration })}
+                <div id="reward-expiration-container" style="display: ${hasExpiration ? 'block' : 'none'}; padding-top: 4px;">
+                  <ha-input id="reward-expires-at" type="date" label="${this.localize('expires_at_lbl')}" value="${reward?.expires_at ? reward.expires_at.substring(0, 10) : ''}"></ha-input>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+                <div class="modal-footer-left">
+                    ${this._editingRewardId ? `
+                        <ha-button appearance="plain" variant="danger" id="btn-reward-delete" class="btn-danger">
+                            <ha-icon icon="mdi:delete" slot="icon"></ha-icon>
+                            ${this.localize('delete')}
+                        </ha-button>
+                    ` : ''}
+                </div>
+                <div class="modal-footer-right">
+                    <ha-button appearance="plain" variant="brand" id="btn-reward-cancel">${this.localize('cancel')}</ha-button>
+                    <ha-button raised id="btn-reward-save">${this.localize('save')}</ha-button>
+                </div>
+            </div>
+        </div>
+      </div>
+
       <div id="export-modal" class="modal ${this._exportModalOpen ? 'open' : ''}">
         <div class="modal-content">
             <h2>${this.localize('export_btn')}</h2>
@@ -1193,6 +1697,7 @@ class TaskOrganizerSettings extends HTMLElement {
             <div style="display: flex; flex-direction: column; gap: 16px; margin-bottom: 24px;">
               ${renderCheckbox({ id: 'cb-export-tasks', label: this.localize('export_tasks_cb'), checked: true })}
               ${renderCheckbox({ id: 'cb-export-templates', label: this.localize('export_templates_cb'), checked: true })}
+              ${renderCheckbox({ id: 'cb-export-rewards', label: this.localize('export_rewards_cb'), checked: true })}
               ${renderCheckbox({ id: 'cb-export-audit-log', label: this.localize('export_audit_log_cb'), checked: true })}
               ${renderCheckbox({ id: 'cb-export-history', label: this.localize('export_history_cb'), checked: true })}
               ${renderCheckbox({ id: 'cb-export-settings', label: this.localize('export_settings_cb'), checked: true })}
@@ -1251,6 +1756,7 @@ class TaskOrganizerSettings extends HTMLElement {
     // Bind click events
     this.shadowRoot.querySelector('ha-card').addEventListener('click', (ev) => this._handleClick(ev));
     this.shadowRoot.querySelector('#template-modal').addEventListener('click', (ev) => this._handleClick(ev));
+    this.shadowRoot.querySelector('#reward-modal')?.addEventListener('click', (ev) => this._handleClick(ev));
     this.shadowRoot.querySelector('#export-modal').addEventListener('click', (ev) => this._handleClick(ev));
     this.shadowRoot.querySelector('#import-modal').addEventListener('click', (ev) => this._handleClick(ev));
 
@@ -1287,6 +1793,78 @@ class TaskOrganizerSettings extends HTMLElement {
 
       const areaPicker = this.shadowRoot.getElementById('tmpl-area');
       if (areaPicker) areaPicker.hass = this._hass;
+    }
+
+    if (this._rewardModalOpen) {
+      const rewardIconPicker = this.shadowRoot.getElementById('reward-icon');
+      if (rewardIconPicker) {
+        rewardIconPicker.hass = this._hass;
+        rewardIconPicker.label = this.localize('icon_lbl');
+      }
+
+      const reward = this._editingRewardId ? this.rewards[this._editingRewardId] : null;
+      const nameInput = this.shadowRoot.getElementById('reward-name');
+      if (nameInput && reward && !nameInput.value) {
+        nameInput.value = reward.name || '';
+      }
+      const pointsInput = this.shadowRoot.getElementById('reward-points');
+      if (pointsInput && (!pointsInput.value || pointsInput.value === '')) {
+        pointsInput.value = (reward && reward.points !== undefined) ? reward.points : 10;
+      }
+      const maxRedemptionsInput = this.shadowRoot.getElementById('reward-max-redemptions');
+      if (maxRedemptionsInput) {
+        maxRedemptionsInput.placeholder = ' ';
+      }
+
+      // Bind redemption mode toggle (hide max redemptions and cooldown for single)
+      const modeRadios = this.shadowRoot.querySelectorAll('input[name="reward-mode"]');
+      const multipleOptions = this.shadowRoot.getElementById('reward-multiple-options');
+      if (modeRadios && multipleOptions) {
+        modeRadios.forEach(radio => {
+          radio.addEventListener('change', (e) => {
+            multipleOptions.style.display = (e.target.value === 'single') ? 'none' : 'flex';
+          });
+        });
+      }
+
+      // Bind restriction toggles
+      const weekdaysSw = this.shadowRoot.getElementById('reward-restrict-weekdays-sw');
+      const weekdaysContainer = this.shadowRoot.getElementById('reward-weekdays-container');
+      if (weekdaysSw && weekdaysContainer) {
+        weekdaysSw.addEventListener('change', (e) => {
+          weekdaysContainer.style.display = e.target.checked ? 'block' : 'none';
+        });
+      }
+
+      const timeSw = this.shadowRoot.getElementById('reward-restrict-time-sw');
+      const timeContainer = this.shadowRoot.getElementById('reward-time-container');
+      if (timeSw && timeContainer) {
+        timeSw.addEventListener('change', (e) => {
+          timeContainer.style.display = e.target.checked ? 'flex' : 'none';
+        });
+      }
+
+      const expirationSw = this.shadowRoot.getElementById('reward-restrict-expiration-sw');
+      const expirationContainer = this.shadowRoot.getElementById('reward-expiration-container');
+      if (expirationSw && expirationContainer) {
+        expirationSw.addEventListener('change', (e) => {
+          expirationContainer.style.display = e.target.checked ? 'block' : 'none';
+        });
+      }
+
+      // Bind direct click events for the reward modal actions
+      this.shadowRoot.getElementById('btn-reward-save')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._saveReward();
+      });
+      this.shadowRoot.getElementById('btn-reward-cancel')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._closeRewardModal();
+      });
+      this.shadowRoot.getElementById('btn-reward-delete')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (this._editingRewardId) this._deleteReward(this._editingRewardId);
+      });
     }
   }
 }

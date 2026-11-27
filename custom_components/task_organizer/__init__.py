@@ -2,6 +2,7 @@
 
 import copy
 import logging
+import math
 import time
 import uuid
 from datetime import timedelta
@@ -27,6 +28,9 @@ from .const import (
     EVENT_TASK_COMPLETED,
     EVENT_TASK_CREATED,
     EVENT_RESET,
+    EVENT_REWARD_CREATED,
+    EVENT_REWARD_REDEEMED,
+    EVENT_REWARD_AVAILABLE,
     STORAGE_KEY,
     STORAGE_VERSION,
     STORAGE_KEY_AUDIT_LOG,
@@ -37,6 +41,7 @@ from .const import (
     DEFAULT_POINTS_DEVIATION_THRESHOLD,
     DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS,
     DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD,
+    DEFAULT_SHOW_COMPLETION_ANIMATION,
     WS_TYPE_GET_TASK_AUDIT_LOG,
     WS_TYPE_ADD_TASK,
     WS_TYPE_COMPLETE_TASK,
@@ -53,6 +58,11 @@ from .const import (
     WS_TYPE_ADD_TEMPLATE,
     WS_TYPE_EDIT_TEMPLATE,
     WS_TYPE_DELETE_TEMPLATE,
+    WS_TYPE_ADD_REWARD,
+    WS_TYPE_EDIT_REWARD,
+    WS_TYPE_DELETE_REWARD,
+    WS_TYPE_REDEEM_REWARD,
+    WS_TYPE_CANCEL_REWARD_REQUEST,
     WS_TYPE_CLEAR_AUDIT_LOG,
     SERVICE_ADD_TASK,
     SERVICE_COMPLETE_TASK_BY_NAME,
@@ -65,6 +75,10 @@ from .const import (
     SERVICE_ADD_TEMPLATE,
     SERVICE_REMOVE_TEMPLATE_BY_NAME,
     SERVICE_EDIT_TEMPLATE_BY_NAME,
+    SERVICE_REDEEM_REWARD,
+    SERVICE_ADD_REWARD,
+    SERVICE_EDIT_REWARD_BY_NAME,
+    SERVICE_REMOVE_REWARD_BY_NAME,
 )
 
 # Global logger for the integration
@@ -161,15 +175,26 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
     """Called when options are changed via the UI gear icon."""
     # Update the settings in the main data structure
     settings = copy.deepcopy(dict(entry.options))
+    settings.setdefault("show_completion_animation", DEFAULT_SHOW_COMPLETION_ANIMATION)
     settings.setdefault("ignored_deviations", {})
     hass.data[DOMAIN]["data"]["settings"] = settings
 
     hass.bus.async_fire(EVENT_TASK_UPDATED)
 
 
+def round_to_half(val: float) -> float:
+    """
+    Round a point value to the nearest 0.5 increment (e.g. 8.3 -> 8.5, 8.2 -> 8.0).
+    
+    :param val: Numeric value to round.
+    :return: Float rounded to the nearest half-point.
+    """
+    return math.floor(float(val) * 2 + 0.5) / 2
+
+
 def _calculate_points_per_user(total_points: float, user_count: int) -> float:
     """
-    Calculate the fair share of points per user.
+    Calculate the fair share of points per user, rounded to 0.5 increments.
     
     :param total_points: The total complexity/points of the task.
     :param user_count: The amount of users that completed the task.
@@ -177,7 +202,7 @@ def _calculate_points_per_user(total_points: float, user_count: int) -> float:
     """
     if user_count <= 0:
         return 0.0
-    return round(total_points / user_count, 1)
+    return round_to_half(total_points / user_count)
 
 
 def _get_user_id(hass: HomeAssistant, target: str) -> str | None:
@@ -252,6 +277,21 @@ def _fire_leaderboard_event_if_changed(hass: HomeAssistant, old_points: dict, ne
         })
 
 
+def _get_household_users(hass: HomeAssistant) -> list[str]:
+    """Return all known household user IDs from person entities, total_points, and points."""
+    users = set()
+    for state in hass.states.async_all("person"):
+        uid = state.attributes.get("user_id")
+        if uid:
+            users.add(uid)
+    data = hass.data.get(DOMAIN, {}).get("data", {})
+    for uid in data.get("total_points", {}):
+        users.add(uid)
+    for uid in data.get("points", {}):
+        users.add(uid)
+    return sorted(list(users))
+
+
 @websocket_api.websocket_command({vol.Required("type"): WS_TYPE_GET_DATA})
 @websocket_api.async_response
 async def ws_get_data(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
@@ -263,6 +303,16 @@ async def ws_get_data(hass: HomeAssistant, connection: websocket_api.ActiveConne
     :param msg: The incoming message payload.
     """
     data = hass.data[DOMAIN]["data"]
+
+    # Clean up single-use rewards that have already been redeemed
+    rewards_to_remove = [
+        r_id for r_id, r in data.get("rewards", {}).items()
+        if r.get("redemption_mode") == "single" and int(r.get("redemption_count", 0)) >= 1
+    ]
+    if rewards_to_remove:
+        for r_id in rewards_to_remove:
+            del data["rewards"][r_id]
+        await hass.data[DOMAIN]["store"].async_save(data)
     
     # Get options from ConfigEntry and inject as 'settings'
     entry = hass.config_entries.async_entries(DOMAIN)[0]
@@ -277,11 +327,334 @@ async def ws_get_data(hass: HomeAssistant, connection: websocket_api.ActiveConne
     settings.setdefault("points_deviation_threshold", DEFAULT_POINTS_DEVIATION_THRESHOLD)
     settings.setdefault("enable_assignees_suggestions", DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS)
     settings.setdefault("assignees_deviation_threshold", DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD)
+    settings.setdefault("show_completion_animation", DEFAULT_SHOW_COMPLETION_ANIMATION)
     settings.setdefault("ignored_deviations", {})
     response_data["settings"] = settings
     response_data["audit_log"] = hass.data.get(DOMAIN, {}).get("audit_data", {}).get("audit_log", [])
     
     connection.send_result(msg["id"], response_data)
+
+
+def _check_and_fire_reward_available(hass: HomeAssistant, old_total_points: dict, new_total_points: dict):
+    """
+    Check if any reward became newly affordable for a user or family and fire EVENT_REWARD_AVAILABLE.
+    
+    :param hass: The Home Assistant instance.
+    :param old_total_points: The previous total points dictionary.
+    :param new_total_points: The updated total points dictionary.
+    """
+    data = hass.data.get(DOMAIN, {}).get("data", {})
+    rewards = data.get("rewards", {})
+    if not rewards:
+        return
+
+    now_date = dt_util.now().date()
+
+    for r_id, reward in rewards.items():
+        # Check if reward is expired or max redemptions reached
+        expires_at = reward.get("expires_at")
+        if expires_at:
+            try:
+                exp_date = _parse_to_date(expires_at)
+                if exp_date and now_date > exp_date:
+                    continue
+            except Exception:
+                pass
+
+        redemption_mode = reward.get("redemption_mode", "multiple")
+        redemption_count = int(reward.get("redemption_count", 0))
+        max_redemptions = reward.get("max_redemptions")
+        if redemption_mode == "single" and redemption_count >= 1:
+            continue
+        if max_redemptions and int(max_redemptions) > 0 and redemption_count >= int(max_redemptions):
+            continue
+
+        cost = float(reward.get("points", 0))
+        assignees = reward.get("assignees", [])
+        reward_type = reward.get("reward_type") or ("individual" if len(assignees) == 1 else "family")
+
+        if reward_type == "family":
+            participants = assignees if assignees else _get_household_users(hass)
+            if participants:
+                equal_share = round_to_half(cost / len(participants))
+                old_eligible = all(float(old_total_points.get(uid, 0.0)) >= equal_share for uid in participants)
+                new_eligible = all(float(new_total_points.get(uid, 0.0)) >= equal_share for uid in participants)
+                if not old_eligible and new_eligible:
+                    new_pool = sum(float(new_total_points.get(uid, 0.0)) for uid in participants)
+                    hass.bus.async_fire(EVENT_REWARD_AVAILABLE, {
+                        "reward_id": r_id,
+                        "reward_name": reward.get("name"),
+                        "reward_type": "family",
+                        "user_id": None,
+                        "points_required": cost,
+                        "equal_share": equal_share,
+                        "current_points": new_pool,
+                    })
+        else:  # individual
+            eligible_users = assignees if assignees else list(new_total_points.keys())
+            for uid in eligible_users:
+                old_u_pts = float(old_total_points.get(uid, 0.0))
+                new_u_pts = float(new_total_points.get(uid, 0.0))
+                if old_u_pts < cost <= new_u_pts:
+                    name = uid
+                    for state in hass.states.async_all("person"):
+                        if state.attributes.get("user_id") == uid:
+                            name = state.attributes.get("friendly_name", uid)
+                            break
+                    hass.bus.async_fire(EVENT_REWARD_AVAILABLE, {
+                        "reward_id": r_id,
+                        "reward_name": reward.get("name"),
+                        "reward_type": "individual",
+                        "user_id": uid,
+                        "user_name": name,
+                        "points_required": cost,
+                        "current_points": new_u_pts,
+                    })
+
+
+def _check_reward_redeemable(hass: HomeAssistant, reward: dict, user_id: str = None) -> tuple[bool, str | None]:
+    """
+    Check if a reward is eligible to be redeemed.
+
+    :param hass: Home Assistant instance.
+    :param reward: The reward dictionary.
+    :param user_id: Optional user ID for individual rewards.
+    :return: (is_redeemable, reason_code)
+    """
+    now_dt = dt_util.now()
+    now_date = now_dt.date()
+    now_time = now_dt.strftime("%H:%M")
+    now_weekday = now_dt.weekday()  # 0=Monday, 6=Sunday
+    now_utc = dt_util.utcnow()
+
+    # 1. Expiration check
+    expires_at = reward.get("expires_at")
+    if expires_at:
+        try:
+            exp_date = _parse_to_date(expires_at)
+            if exp_date and now_date > exp_date:
+                return False, "expired"
+        except Exception:
+            pass
+
+    # 2. Weekday check
+    allowed_weekdays = reward.get("allowed_weekdays")
+    if allowed_weekdays is not None and len(allowed_weekdays) > 0:
+        if now_weekday not in allowed_weekdays:
+            return False, "weekday_not_allowed"
+
+    # 3. Time window check
+    start_time = reward.get("start_time")
+    end_time = reward.get("end_time")
+    if start_time and now_time < start_time:
+        return False, "time_not_started"
+    if end_time and now_time > end_time:
+        return False, "time_ended"
+
+    # 4. Redemption limit check
+    redemption_mode = reward.get("redemption_mode", "multiple")
+    redemption_count = int(reward.get("redemption_count", 0))
+    max_redemptions = reward.get("max_redemptions")
+    if redemption_mode == "single" and redemption_count >= 1:
+        return False, "already_redeemed"
+    if max_redemptions and int(max_redemptions) > 0 and redemption_count >= int(max_redemptions):
+        return False, "max_redemptions_reached"
+
+    # 5. Cooldown check
+    cooldown_hours = float(reward.get("cooldown_hours", 0) or 0)
+    last_redeemed = reward.get("last_redeemed")
+    if cooldown_hours > 0 and last_redeemed:
+        try:
+            last_dt = dt_util.parse_datetime(last_redeemed)
+            if last_dt and now_utc < (last_dt + timedelta(hours=cooldown_hours)):
+                return False, "cooldown_active"
+        except Exception:
+            pass
+
+    # 6. Points check
+    cost = float(reward.get("points", 0))
+    assignees = reward.get("assignees", [])
+    reward_type = reward.get("reward_type") or ("individual" if len(assignees) == 1 else "family")
+    total_points = hass.data[DOMAIN]["data"].get("total_points", {})
+
+    if reward_type == "family":
+        participants = assignees if assignees else _get_household_users(hass)
+        if not participants:
+            return False, "no_participants"
+
+        equal_share = round_to_half(cost / len(participants))
+        for uid in participants:
+            if float(total_points.get(uid, 0.0)) < equal_share:
+                return False, "not_enough_points_equal_share"
+    else:  # individual
+        if not user_id:
+            eligible_users = assignees if assignees else list(total_points.keys())
+            if not any(float(total_points.get(uid, 0.0)) >= cost for uid in eligible_users):
+                return False, "not_enough_points"
+        else:
+            if assignees and user_id not in assignees:
+                return False, "user_not_assigned"
+            user_pts = float(total_points.get(user_id, 0.0))
+            if user_pts < cost:
+                return False, "not_enough_points"
+
+    return True, None
+
+
+async def _async_redeem_reward_internal(hass: HomeAssistant, reward_id: str, user_id: str = None, auto_approve: bool = False) -> tuple[bool, str | None, dict | None]:
+    """
+    Redeem a reward, deducting points and updating redemption state.
+    For family rewards, requires equal share deduction and multi-user approval.
+
+    :param hass: Home Assistant instance.
+    :param reward_id: The ID of the reward to redeem.
+    :param user_id: The user ID of the redeeming or approving user.
+    :param auto_approve: If True, bypasses manual approval voting for family rewards.
+    :return: (success, reason_if_failed, extra_data)
+    """
+    data = hass.data[DOMAIN]["data"]
+    rewards = data.setdefault("rewards", {})
+    if reward_id not in rewards:
+        return False, "reward_not_found", None
+
+    reward = rewards[reward_id]
+    assignees = reward.get("assignees", [])
+    reward_type = reward.get("reward_type") or ("individual" if len(assignees) == 1 else "family")
+    total_points = data.setdefault("total_points", {})
+
+    # If user_id not provided for individual reward, try to deduce from eligible assignees
+    if reward_type == "individual" and not user_id:
+        eligible_users = [uid for uid in (assignees if assignees else list(total_points.keys())) if float(total_points.get(uid, 0.0)) >= float(reward.get("points", 0))]
+        if len(eligible_users) == 1:
+            user_id = eligible_users[0]
+        elif len(eligible_users) > 1:
+            return False, "multiple_eligible_users_specify_user", None
+        else:
+            return False, "not_enough_points", None
+
+    is_redeemable, reason = _check_reward_redeemable(hass, reward, user_id)
+    if not is_redeemable:
+        return False, reason, None
+
+    cost = float(reward.get("points", 0))
+
+    if reward_type == "individual":
+        current_u_pts = float(total_points.get(user_id, 0.0))
+        total_points[user_id] = max(0.0, round_to_half(current_u_pts - cost))
+        equal_share = cost
+    else:  # family reward
+        participants = assignees if assignees else _get_household_users(hass)
+        if not participants:
+            return False, "no_participants", None
+
+        equal_share = round_to_half(cost / len(participants))
+
+        # Re-verify that all participants have at least the equal share
+        for uid in participants:
+            if float(total_points.get(uid, 0.0)) < equal_share:
+                return False, "not_enough_points_equal_share", {"share": equal_share}
+
+        if len(participants) == 1 or auto_approve:
+            # Single participant or auto_approve: deduct directly
+            for uid in participants:
+                total_points[uid] = max(0.0, round_to_half(float(total_points.get(uid, 0.0)) - equal_share))
+            reward["redemption_request"] = None
+        else:
+            # Multi-user approval process
+            req = reward.get("redemption_request")
+            if not req:
+                # Initiate new approval request
+                approver = user_id or (participants[0] if participants else None)
+                reward["redemption_request"] = {
+                    "initiated_by": approver,
+                    "initiated_at": dt_util.utcnow().isoformat(),
+                    "required_share": equal_share,
+                    "participants": participants,
+                    "approvals": [approver] if approver else []
+                }
+                await hass.data[DOMAIN]["store"].async_save(data)
+                hass.bus.async_fire(EVENT_TASK_UPDATED)
+                return True, "request_initiated", {"request": reward["redemption_request"]}
+            else:
+                # Record approval from user_id
+                approvals = set(req.get("approvals", []))
+                if user_id:
+                    approvals.add(user_id)
+                req["approvals"] = list(approvals)
+
+                # Check if all participants have approved
+                if set(participants).issubset(approvals):
+                    # All have approved! Execute redemption
+                    for uid in participants:
+                        total_points[uid] = max(0.0, round_to_half(float(total_points.get(uid, 0.0)) - equal_share))
+                    reward["redemption_request"] = None
+                else:
+                    await hass.data[DOMAIN]["store"].async_save(data)
+                    hass.bus.async_fire(EVENT_TASK_UPDATED)
+                    return True, "approval_added", {"request": req}
+
+    # Update reward record
+    reward["redemption_count"] = int(reward.get("redemption_count", 0)) + 1
+    now_iso = dt_util.utcnow().isoformat()
+    reward["last_redeemed"] = now_iso
+    redemption_record = {
+        "id": str(uuid.uuid4()),
+        "user_id": user_id,
+        "timestamp": now_iso,
+        "points": cost,
+        "equal_share": equal_share
+    }
+    reward.setdefault("redemptions", []).insert(0, redemption_record)
+
+    # Record redemption entries with negative points in household protocol (history)
+    history_list = data.setdefault("history", [])
+    reward_name = reward.get("name", "Unknown reward")
+    reward_icon = reward.get("icon", "mdi:gift-outline")
+
+    if reward_type == "individual":
+        history_list.insert(0, {
+            "id": str(uuid.uuid4()),
+            "reward_id": reward_id,
+            "reward_name": reward_name,
+            "task_name": reward_name,
+            "user_id": user_id,
+            "points": -cost,
+            "type": "reward",
+            "icon": reward_icon,
+            "timestamp": now_iso
+        })
+    else:
+        for uid in participants:
+            history_list.insert(0, {
+                "id": str(uuid.uuid4()),
+                "reward_id": reward_id,
+                "reward_name": reward_name,
+                "task_name": reward_name,
+                "user_id": uid,
+                "points": -equal_share,
+                "type": "reward",
+                "icon": reward_icon,
+                "timestamp": now_iso
+            })
+
+    # Fire event
+    hass.bus.async_fire(EVENT_REWARD_REDEEMED, {
+        "reward_id": reward_id,
+        "reward_name": reward_name,
+        "user_id": user_id,
+        "points": cost,
+        "equal_share": equal_share,
+        "redemption_count": reward["redemption_count"],
+        "reward_type": reward_type
+    })
+
+    # If single-use reward, delete from active rewards list (like one-time tasks)
+    if reward.get("redemption_mode") == "single":
+        del data["rewards"][reward_id]
+
+    await hass.data[DOMAIN]["store"].async_save(data)
+    hass.bus.async_fire(EVENT_TASK_UPDATED)
+    return True, None, None
 
 
 async def _async_complete_task_internal(hass: HomeAssistant, task_id: str, completed_by: list, points_distribution: dict = None):
@@ -301,12 +674,13 @@ async def _async_complete_task_internal(hass: HomeAssistant, task_id: str, compl
     total_points = float(task.get("complexity", 1))
     
     old_points = data["points"].copy()
+    old_total_points = data.setdefault("total_points", {}).copy()
 
     # Create mapping for users receiving points (either from distribution or fair share)
     users_with_points = {}
     if points_distribution:
         for u_id, percentage in points_distribution.items():
-            users_with_points[u_id] = round((percentage / 100) * total_points, 1)
+            users_with_points[u_id] = round_to_half((percentage / 100) * total_points)
     else:
         share = _calculate_points_per_user(total_points, len(completed_by))
         for u_id in completed_by:
@@ -314,7 +688,10 @@ async def _async_complete_task_internal(hass: HomeAssistant, task_id: str, compl
 
     for u_id, pts in users_with_points.items():
         data["points"].setdefault(u_id, 0.0)
-        data["points"][u_id] += pts
+        data["points"][u_id] = round_to_half(data["points"][u_id] + pts)
+
+        data["total_points"].setdefault(u_id, 0.0)
+        data["total_points"][u_id] = round_to_half(data["total_points"][u_id] + pts)
 
         history_entry = {
             "id": str(uuid.uuid4()),
@@ -322,9 +699,13 @@ async def _async_complete_task_internal(hass: HomeAssistant, task_id: str, compl
             "task_name": task.get("name", "Unknown task"),
             "user_id": u_id,
             "points": pts,
+            "type": "task",
+            "icon": task.get("icon"),
             "timestamp": dt_util.utcnow().isoformat()
         }
         data["history"].insert(0, history_entry)
+    
+    _check_and_fire_reward_available(hass, old_total_points, data["total_points"])
     
     interval = task.get("interval", 7)
     
@@ -405,7 +786,7 @@ async def ws_complete_task(hass: HomeAssistant, connection: websocket_api.Active
     vol.Optional("area", default=""): str,
     vol.Required("interval"): int,
     vol.Optional("assignees"): cv.ensure_list,
-    vol.Required("complexity"): vol.All(int, vol.Range(min=1, max=10)),
+    vol.Required("complexity"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=100)),
     vol.Required("category"): str, 
     vol.Required("icon"): str,
     vol.Optional("custom_due_date"): vol.Any(str, None),
@@ -466,7 +847,7 @@ async def ws_add_task(hass: HomeAssistant, connection: websocket_api.ActiveConne
     vol.Optional("area"): str,
     vol.Optional("interval"): int, 
     vol.Optional("assignees"): cv.ensure_list,
-    vol.Optional("complexity"): vol.All(int, vol.Range(min=1, max=10)),
+    vol.Optional("complexity"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=100)),
     vol.Optional("category"): str, 
     vol.Optional("icon"): str,
     vol.Optional("custom_due_date"): vol.Any(str, None),
@@ -647,10 +1028,25 @@ async def ws_factory_reset(hass: HomeAssistant, connection: websocket_api.Active
 async def ws_update_settings(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
     """Saves the settings from the card directly into the Home Assistant OptionsFlow."""
     entry = hass.config_entries.async_entries(DOMAIN)[0]
+    data = hass.data[DOMAIN]["data"]
+    
+    settings_payload = copy.deepcopy(msg["settings"])
+    
+    # If total_points were submitted from the Users settings group, save them to data storage
+    if "total_points" in settings_payload:
+        t_pts = settings_payload.pop("total_points")
+        old_total = data.get("total_points", {}).copy()
+        for uid, val in t_pts.items():
+            try:
+                data.setdefault("total_points", {})[uid] = round_to_half(float(val))
+            except (ValueError, TypeError):
+                pass
+        _check_and_fire_reward_available(hass, old_total, data.get("total_points", {}))
+        await hass.data[DOMAIN]["store"].async_save(data)
     
     # Update the Entry-Options with the new settings from the card
     new_options = copy.deepcopy(dict(entry.options))
-    new_options.update(msg["settings"])
+    new_options.update(settings_payload)
     
     hass.config_entries.async_update_entry(entry, options=new_options)
     # The update event is triggered automatically by the update_listener
@@ -671,16 +1067,26 @@ async def ws_delete_history_item(hass: HomeAssistant, connection: websocket_api.
     
     if entry_to_delete:
         old_points = data["points"].copy()
+        old_total_points = data.setdefault("total_points", {}).copy()
         u_id = entry_to_delete["user_id"]
         pts = float(entry_to_delete.get("points", 0))
-        
-        if u_id in data["points"]:
-            data["points"][u_id] = max(0.0, float(data["points"][u_id]) - pts)
-            
+        is_reward = entry_to_delete.get("type") == "reward" or "reward_id" in entry_to_delete or pts < 0
+
+        if is_reward:
+            # Reward redemption points are negative (-cost). Subtracting negative points restores points:
+            # total_points - (-cost) = total_points + cost
+            data["total_points"][u_id] = max(0.0, round_to_half(float(data["total_points"].get(u_id, 0.0)) - pts))
+            _check_and_fire_reward_available(hass, old_total_points, data["total_points"])
+        else:
+            if u_id in data["points"]:
+                data["points"][u_id] = max(0.0, round_to_half(float(data["points"][u_id]) - pts))
+
+            data["total_points"][u_id] = max(0.0, round_to_half(float(data["total_points"].get(u_id, 0.0)) - pts))
+            _fire_leaderboard_event_if_changed(hass, old_points, data["points"])
+            _check_and_fire_reward_available(hass, old_total_points, data["total_points"])
+
         data["history"] = [item for item in history if item["id"] != entry_id]
-        
-        _fire_leaderboard_event_if_changed(hass, old_points, data["points"])
-        
+
         await hass.data[DOMAIN]["store"].async_save(data)
         hass.bus.async_fire(EVENT_TASK_UPDATED)
     
@@ -706,24 +1112,50 @@ async def ws_edit_history_item(hass: HomeAssistant, connection: websocket_api.Ac
     
     if entry:
         old_all_points = data["points"].copy()
-        
+        old_total_points = data.setdefault("total_points", {}).copy()
+
         old_u_id = entry["user_id"]
         old_pts = float(entry.get("points", 0))
-        
-        if old_u_id in data["points"]:
-            data["points"][old_u_id] = max(0.0, float(data["points"][old_u_id]) - old_pts)
-            
-        if new_user_id not in data["points"]:
-            data["points"][new_user_id] = 0.0
-        data["points"][new_user_id] += new_points
-        
+        is_reward = entry.get("type") == "reward" or "reward_id" in entry or old_pts < 0
+
+        if is_reward:
+            # Enforce negative points for reward redemptions
+            if new_points > 0:
+                new_points = -new_points
+
+            # Revert old points on old user (old_pts was negative)
+            data["total_points"][old_u_id] = max(0.0, round_to_half(float(data["total_points"].get(old_u_id, 0.0)) - old_pts))
+
+            # Apply new points to new user (new_points is negative, so adding negative value deducts points)
+            data["total_points"].setdefault(new_user_id, 0.0)
+            data["total_points"][new_user_id] = max(0.0, round_to_half(float(data["total_points"][new_user_id]) + new_points))
+
+            _check_and_fire_reward_available(hass, old_total_points, data["total_points"])
+        else:
+            if new_points < 0:
+                new_points = abs(new_points)
+
+            if old_u_id in data["points"]:
+                data["points"][old_u_id] = max(0.0, round_to_half(float(data["points"][old_u_id]) - old_pts))
+
+            if new_user_id not in data["points"]:
+                data["points"][new_user_id] = 0.0
+            data["points"][new_user_id] = round_to_half(data["points"][new_user_id] + new_points)
+
+            old_user_total = float(data["total_points"].get(old_u_id, 0.0))
+            data["total_points"][old_u_id] = max(0.0, round_to_half(old_user_total - old_pts))
+
+            new_user_total = float(data["total_points"].get(new_user_id, 0.0))
+            data["total_points"][new_user_id] = max(0.0, round_to_half(new_user_total + new_points))
+
+            _check_and_fire_reward_available(hass, old_total_points, data["total_points"])
+            _fire_leaderboard_event_if_changed(hass, old_all_points, data["points"])
+
         entry["user_id"] = new_user_id
-        entry["points"] = new_points
+        entry["points"] = round_to_half(new_points)
         if "timestamp" in msg:
             entry["timestamp"] = msg["timestamp"]
-        
-        _fire_leaderboard_event_if_changed(hass, old_all_points, data["points"])
-        
+
         await hass.data[DOMAIN]["store"].async_save(data)
         hass.bus.async_fire(EVENT_TASK_UPDATED)
         
@@ -736,6 +1168,8 @@ async def ws_edit_history_item(hass: HomeAssistant, connection: websocket_api.Ac
     vol.Optional("templates"): dict,
     vol.Optional("history"): list,
     vol.Optional("points"): dict,
+    vol.Optional("total_points"): dict,
+    vol.Optional("rewards"): dict,
     vol.Optional("monthly_history"): dict,
     vol.Optional("current_month"): str,
     vol.Optional("current_period_start"): str,
@@ -764,6 +1198,17 @@ async def ws_import_tasks(hass: HomeAssistant, connection: websocket_api.ActiveC
         imported_templates = msg["templates"]
         for tid, tdata in imported_templates.items():
             data.setdefault("templates", {})[tid] = tdata
+
+    if "rewards" in msg:
+        imported_rewards = msg["rewards"]
+        for rid, rdata in imported_rewards.items():
+            if rdata.get("redemption_mode") == "single" and int(rdata.get("redemption_count", 0)) >= 1:
+                continue
+            data.setdefault("rewards", {})[rid] = rdata
+
+    if "total_points" in msg:
+        for uid, pts in msg["total_points"].items():
+            data.setdefault("total_points", {})[uid] = float(pts)
             
     if "history" in msg:
         existing_history_ids = {h["id"] for h in data.setdefault("history", [])}
@@ -805,7 +1250,7 @@ async def ws_import_tasks(hass: HomeAssistant, connection: websocket_api.ActiveC
     vol.Required("name"): str,
     vol.Optional("description", default=""): str,
     vol.Optional("area", default=""): str,
-    vol.Required("complexity"): vol.All(int, vol.Range(min=1, max=10)),
+    vol.Required("complexity"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=100)),
     vol.Required("icon"): str,
     vol.Optional("interval", default=7): int,
     vol.Optional("assignees", default=[]): cv.ensure_list,
@@ -840,7 +1285,7 @@ async def ws_add_template(hass: HomeAssistant, connection: websocket_api.ActiveC
     vol.Optional("name"): str,
     vol.Optional("description"): str,
     vol.Optional("area"): str,
-    vol.Optional("complexity"): vol.All(int, vol.Range(min=1, max=10)),
+    vol.Optional("complexity"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=100)),
     vol.Optional("icon"): str,
     vol.Optional("interval"): int,
     vol.Optional("assignees"): cv.ensure_list,
@@ -885,6 +1330,198 @@ async def ws_delete_template(hass: HomeAssistant, connection: websocket_api.Acti
         await hass.data[DOMAIN]["store"].async_save(data)
         hass.bus.async_fire(EVENT_TASK_UPDATED)
     
+    connection.send_result(msg["id"], {"success": True})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TYPE_ADD_REWARD,
+    vol.Required("name"): str,
+    vol.Optional("description", default=""): str,
+    vol.Required("points"): vol.Coerce(float),
+    vol.Optional("icon", default="mdi:gift"): str,
+    vol.Optional("assignees", default=[]): cv.ensure_list,
+    vol.Optional("reward_type", default="individual"): vol.In(["individual", "family"]),
+    vol.Optional("redemption_mode", default="multiple"): vol.In(["single", "multiple"]),
+    vol.Optional("max_redemptions"): vol.Any(int, None),
+    vol.Optional("cooldown_hours", default=0): vol.Coerce(float),
+    vol.Optional("allowed_weekdays"): vol.Any([int], None),
+    vol.Optional("start_time"): vol.Any(str, None),
+    vol.Optional("end_time"): vol.Any(str, None),
+    vol.Optional("expires_at"): vol.Any(str, None),
+})
+@websocket_api.async_response
+async def ws_add_reward(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    """Create a new reward via websocket."""
+    data = hass.data[DOMAIN]["data"]
+    reward_id = str(uuid.uuid4())
+    
+    assignees = msg.get("assignees", [])
+    reward_type = msg.get("reward_type") or ("individual" if len(assignees) == 1 else "family")
+
+    redemption_mode = msg.get("redemption_mode", "multiple")
+    new_reward = {
+        "id": reward_id,
+        "name": msg["name"],
+        "description": msg.get("description", ""),
+        "points": msg["points"],
+        "icon": msg.get("icon", "mdi:gift"),
+        "assignees": assignees,
+        "reward_type": reward_type,
+        "redemption_mode": redemption_mode,
+        "max_redemptions": None if redemption_mode == "single" else msg.get("max_redemptions"),
+        "cooldown_hours": 0 if redemption_mode == "single" else msg.get("cooldown_hours", 0),
+        "allowed_weekdays": msg.get("allowed_weekdays"),
+        "start_time": msg.get("start_time"),
+        "end_time": msg.get("end_time"),
+        "expires_at": msg.get("expires_at"),
+        "redemption_count": 0,
+        "last_redeemed": None,
+        "redemptions": [],
+    }
+    
+    data.setdefault("rewards", {})[reward_id] = new_reward
+    hass.bus.async_fire(EVENT_REWARD_CREATED, new_reward)
+    
+    # Check if this reward is immediately available
+    try:
+        total_points = data.setdefault("total_points", {})
+        _check_and_fire_reward_available(hass, {}, total_points)
+    except Exception as err:
+        _LOGGER.warning("Error checking reward availability on add: %s", err)
+    
+    await hass.data[DOMAIN]["store"].async_save(data)
+    hass.bus.async_fire(EVENT_TASK_UPDATED)
+    connection.send_result(msg["id"], {"success": True, "reward_id": reward_id})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TYPE_EDIT_REWARD,
+    vol.Required("reward_id"): str,
+    vol.Optional("name"): str,
+    vol.Optional("description"): str,
+    vol.Optional("points"): vol.Coerce(float),
+    vol.Optional("icon"): str,
+    vol.Optional("assignees"): cv.ensure_list,
+    vol.Optional("reward_type"): vol.In(["individual", "family"]),
+    vol.Optional("redemption_mode"): vol.In(["single", "multiple"]),
+    vol.Optional("max_redemptions"): vol.Any(int, None),
+    vol.Optional("cooldown_hours"): vol.Coerce(float),
+    vol.Optional("allowed_weekdays"): vol.Any([int], None),
+    vol.Optional("start_time"): vol.Any(str, None),
+    vol.Optional("end_time"): vol.Any(str, None),
+    vol.Optional("expires_at"): vol.Any(str, None),
+})
+@websocket_api.async_response
+async def ws_edit_reward(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    """Edit an existing reward via websocket."""
+    data = hass.data[DOMAIN]["data"]
+    reward_id = msg["reward_id"]
+    
+    if reward_id not in data.get("rewards", {}):
+        connection.send_error(msg["id"], "not_found", "Reward not found")
+        return
+        
+    reward_ref = data["rewards"][reward_id]
+    fields = [
+        "name", "description", "points", "icon", "assignees", "reward_type",
+        "redemption_mode", "max_redemptions", "cooldown_hours", "allowed_weekdays",
+        "start_time", "end_time", "expires_at"
+    ]
+    for field in fields:
+        if field in msg:
+            reward_ref[field] = msg[field]
+
+    # Automatically derive reward_type if not explicitly passed
+    if "reward_type" not in msg:
+        current_assignees = reward_ref.get("assignees", [])
+        reward_ref["reward_type"] = "individual" if len(current_assignees) == 1 else "family"
+
+    # Single-use rewards do not use max_redemptions or cooldown
+    if reward_ref.get("redemption_mode") == "single":
+        reward_ref["max_redemptions"] = None
+        reward_ref["cooldown_hours"] = 0
+            
+    await hass.data[DOMAIN]["store"].async_save(data)
+    hass.bus.async_fire(EVENT_TASK_UPDATED)
+    connection.send_result(msg["id"], {"success": True})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TYPE_DELETE_REWARD,
+    vol.Required("reward_id"): str,
+})
+@websocket_api.async_response
+async def ws_delete_reward(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    """Delete a reward via websocket."""
+    data = hass.data[DOMAIN]["data"]
+    reward_id = msg["reward_id"]
+    
+    if reward_id in data.get("rewards", {}):
+        del data["rewards"][reward_id]
+        await hass.data[DOMAIN]["store"].async_save(data)
+        hass.bus.async_fire(EVENT_TASK_UPDATED)
+    
+    connection.send_result(msg["id"], {"success": True})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TYPE_REDEEM_REWARD,
+    vol.Required("reward_id"): str,
+    vol.Optional("user_id"): str,
+})
+@websocket_api.async_response
+async def ws_redeem_reward(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    """Redeem a reward via websocket."""
+    reward_id = msg["reward_id"]
+    user_id = msg.get("user_id") or connection.user.id
+    success, reason, extra = await _async_redeem_reward_internal(hass, reward_id, user_id)
+    if not success:
+        connection.send_error(msg["id"], reason or "redemption_failed", f"Failed to redeem reward: {reason}")
+        return
+    res = {"success": True}
+    if reason:
+        res["status"] = reason
+    if extra:
+        res.update(extra)
+    connection.send_result(msg["id"], res)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TYPE_CANCEL_REWARD_REQUEST,
+    vol.Required("reward_id"): str,
+})
+@websocket_api.async_response
+async def ws_cancel_reward_request(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    """Cancel an active redemption request for a multi-user reward."""
+    data = hass.data[DOMAIN]["data"]
+    reward_id = msg["reward_id"]
+    rewards = data.get("rewards", {})
+    if reward_id in rewards and rewards[reward_id].get("redemption_request"):
+        rewards[reward_id]["redemption_request"] = None
+        await hass.data[DOMAIN]["store"].async_save(data)
+        hass.bus.async_fire(EVENT_TASK_UPDATED)
+    connection.send_result(msg["id"], {"success": True})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_TYPE_UPDATE_POINTS,
+    vol.Optional("points"): dict,
+    vol.Optional("total_points"): dict,
+})
+@websocket_api.async_response
+async def ws_update_points(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict):
+    """Update user points or total points directly via websocket."""
+    data = hass.data[DOMAIN]["data"]
+    old_total = data.get("total_points", {}).copy()
+    if "points" in msg:
+        for uid, val in msg["points"].items():
+            data.setdefault("points", {})[uid] = round_to_half(float(val))
+    if "total_points" in msg:
+        for uid, val in msg["total_points"].items():
+            data.setdefault("total_points", {})[uid] = round_to_half(float(val))
+    _check_and_fire_reward_available(hass, old_total, data.get("total_points", {}))
+    await hass.data[DOMAIN]["store"].async_save(data)
+    hass.bus.async_fire(EVENT_TASK_UPDATED)
     connection.send_result(msg["id"], {"success": True})
 
 
@@ -961,7 +1598,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "tasks": {}, "points": {}, "history": [], "settings": {}, 
             "monthly_history": {}, "current_month": dt_util.now().strftime("%Y-%m"), 
             "current_period_start": dt_util.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat(),
-            "templates": {}
+            "templates": {}, "rewards": {}, "total_points": {}
         }
     
     # Ensure all required keys exist
@@ -969,6 +1606,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data.setdefault("current_month", dt_util.now().strftime("%Y-%m"))
     data.setdefault("current_period_start", dt_util.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat())
     data.setdefault("templates", {})
+    data.setdefault("rewards", {})
+    data.setdefault("total_points", {})
+
+    # Clean up single-use rewards that have already been redeemed in the past
+    redeemed_single_rewards = [
+        r_id for r_id, r in data.get("rewards", {}).items()
+        if r.get("redemption_mode") == "single" and int(r.get("redemption_count", 0)) >= 1
+    ]
+    if redeemed_single_rewards:
+        for r_id in redeemed_single_rewards:
+            del data["rewards"][r_id]
+
+    # Initialize total_points from history or monthly points if not yet set
+    if not data["total_points"]:
+        for h in data.get("history", []):
+            u_id = h.get("user_id")
+            pts = float(h.get("points", 0))
+            if u_id:
+                data["total_points"][u_id] = round_to_half(data["total_points"].get(u_id, 0.0) + pts)
+        for u_id, pts in data.get("points", {}).items():
+            if u_id not in data["total_points"]:
+                data["total_points"][u_id] = round_to_half(float(pts))
 
     # IMPORTANT: Ensure settings from config entry options are always reflected in data
     settings = copy.deepcopy(dict(entry.options))
@@ -979,6 +1638,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     settings.setdefault("points_deviation_threshold", DEFAULT_POINTS_DEVIATION_THRESHOLD)
     settings.setdefault("enable_assignees_suggestions", DEFAULT_ENABLE_ASSIGNEES_SUGGESTIONS)
     settings.setdefault("assignees_deviation_threshold", DEFAULT_ASSIGNEES_DEVIATION_THRESHOLD)
+    settings.setdefault("show_completion_animation", DEFAULT_SHOW_COMPLETION_ANIMATION)
     settings.setdefault("ignored_deviations", {})
     data["settings"] = settings
 
@@ -1055,7 +1715,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         new_data = {
             "tasks": {}, "points": {}, "history": [], "settings": {}, 
             "monthly_history": {}, "current_month": dt_util.now().strftime("%Y-%m"), 
-            "current_period_start": dt_util.utcnow().isoformat()
+            "current_period_start": dt_util.utcnow().isoformat(),
+            "templates": {}, "rewards": {}, "total_points": {}
         }
         hass.data[DOMAIN]["data"] = new_data
         
@@ -1089,11 +1750,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         points_per_user = _calculate_points_per_user(total_points, len(completed_by))
         
         old_points = data["points"].copy()
+        old_total_points = data.setdefault("total_points", {}).copy()
         
         for u_id in completed_by:
             if u_id not in data["points"]: 
-                data["points"][u_id] = 0
-            data["points"][u_id] += points_per_user
+                data["points"][u_id] = 0.0
+            data["points"][u_id] = round_to_half(data["points"][u_id] + points_per_user)
+            
+            data["total_points"].setdefault(u_id, 0.0)
+            data["total_points"][u_id] = round_to_half(data["total_points"][u_id] + points_per_user)
             
             history_entry = {
                 "id": str(uuid.uuid4()), 
@@ -1101,9 +1766,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "task_name": task.get("name", "Unknown task"),
                 "user_id": u_id, 
                 "points": points_per_user,
+                "type": "task",
+                "icon": task.get("icon"),
                 "timestamp": dt_util.utcnow().isoformat()
             }
             data["history"].insert(0, history_entry)
+        
+        _check_and_fire_reward_available(hass, old_total_points, data["total_points"])
         
         interval = task.get("interval", 1)
         task["due_date"] = (dt_util.utcnow() + timedelta(days=interval)).isoformat()
@@ -1359,6 +2028,124 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await store.async_save(data)
         hass.bus.async_fire(EVENT_TASK_UPDATED)
 
+    async def handle_redeem_reward(call: ServiceCall):
+        """Service handle to redeem a reward."""
+        reward_name = call.data.get("reward_name")
+        user_input = call.data.get("user_id")
+        target_uid = _get_user_id(hass, user_input) if user_input else call.context.user_id
+
+        target_reward_id = next(
+            (rid for rid, r in data.get("rewards", {}).items() if r["name"].lower() == reward_name.lower()),
+            None
+        )
+        if not target_reward_id:
+            if reward_name in data.get("rewards", {}):
+                target_reward_id = reward_name
+            else:
+                _LOGGER.warning("Reward '%s' not found.", reward_name)
+                return
+
+        auto_approve = call.data.get("auto_approve", True)
+        success, reason, _ = await _async_redeem_reward_internal(hass, target_reward_id, target_uid, auto_approve=auto_approve)
+        if not success:
+            _LOGGER.warning("Could not redeem reward '%s': %s", reward_name, reason)
+
+    async def handle_add_reward(call: ServiceCall):
+        """Service handle to add a new reward."""
+        reward_id = str(uuid.uuid4())
+        assignees_input = call.data.get("assignees", [])
+        if isinstance(assignees_input, str):
+            assignees_input = [x.strip() for x in assignees_input.split(",") if x.strip()]
+        assignees = [_get_user_id(hass, a) for a in assignees_input if _get_user_id(hass, a)]
+        reward_type = call.data.get("reward_type") or ("individual" if len(assignees) == 1 else "family")
+
+        redemption_mode = call.data.get("redemption_mode", "multiple")
+        new_reward = {
+            "id": reward_id,
+            "name": call.data["name"],
+            "description": call.data.get("description", ""),
+            "points": float(call.data.get("points", 10)),
+            "icon": call.data.get("icon", "mdi:gift"),
+            "assignees": assignees,
+            "reward_type": reward_type,
+            "redemption_mode": redemption_mode,
+            "max_redemptions": None if redemption_mode == "single" else call.data.get("max_redemptions"),
+            "cooldown_hours": 0 if redemption_mode == "single" else float(call.data.get("cooldown_hours", 0) or 0),
+            "allowed_weekdays": call.data.get("allowed_weekdays"),
+            "start_time": call.data.get("start_time"),
+            "end_time": call.data.get("end_time"),
+            "expires_at": call.data.get("expires_at"),
+            "redemption_count": 0,
+            "last_redeemed": None,
+            "redemptions": [],
+        }
+        data.setdefault("rewards", {})[reward_id] = new_reward
+        hass.bus.async_fire(EVENT_REWARD_CREATED, new_reward)
+        _check_and_fire_reward_available(hass, {}, data.get("total_points", {}))
+        await store.async_save(data)
+        hass.bus.async_fire(EVENT_TASK_UPDATED)
+
+    async def handle_edit_reward_by_name(call: ServiceCall):
+        """Service handle to edit an existing reward by its name."""
+        reward_name = call.data.get("reward_name")
+        target_reward_id = next(
+            (rid for rid, r in data.get("rewards", {}).items() if r["name"].lower() == reward_name.lower()),
+            None
+        )
+        if not target_reward_id:
+            if reward_name in data.get("rewards", {}):
+                target_reward_id = reward_name
+            else:
+                _LOGGER.warning("Reward '%s' not found for editing.", reward_name)
+                return
+
+        reward_ref = data["rewards"][target_reward_id]
+        if "new_name" in call.data:
+            reward_ref["name"] = call.data["new_name"]
+
+        keys_to_update = [
+            "description", "points", "icon", "reward_type", "redemption_mode",
+            "max_redemptions", "cooldown_hours", "allowed_weekdays", "start_time",
+            "end_time", "expires_at"
+        ]
+        for key in keys_to_update:
+            if key in call.data:
+                reward_ref[key] = call.data[key]
+
+        if "assignees" in call.data:
+            assignees_input = call.data["assignees"]
+            if isinstance(assignees_input, str):
+                assignees_input = [x.strip() for x in assignees_input.split(",") if x.strip()]
+            reward_ref["assignees"] = [_get_user_id(hass, a) for a in assignees_input if _get_user_id(hass, a)]
+            if "reward_type" not in call.data:
+                reward_ref["reward_type"] = "individual" if len(reward_ref["assignees"]) == 1 else "family"
+
+        # Single-use rewards do not use max_redemptions or cooldown
+        if reward_ref.get("redemption_mode") == "single":
+            reward_ref["max_redemptions"] = None
+            reward_ref["cooldown_hours"] = 0
+
+        await store.async_save(data)
+        hass.bus.async_fire(EVENT_TASK_UPDATED)
+
+    async def handle_remove_reward_by_name(call: ServiceCall):
+        """Service handle to remove a reward by its name."""
+        reward_name = call.data.get("reward_name")
+        target_reward_id = next(
+            (rid for rid, r in data.get("rewards", {}).items() if r["name"].lower() == reward_name.lower()),
+            None
+        )
+        if not target_reward_id:
+            if reward_name in data.get("rewards", {}):
+                target_reward_id = reward_name
+            else:
+                _LOGGER.warning("Reward '%s' not found for removal.", reward_name)
+                return
+
+        del data["rewards"][target_reward_id]
+        await store.async_save(data)
+        hass.bus.async_fire(EVENT_TASK_UPDATED)
+
     # Register services
     hass.services.async_register(DOMAIN, SERVICE_RESET_MONTHLY_POINTS, handle_manual_reset)
     hass.services.async_register(DOMAIN, SERVICE_FACTORY_RESET, handle_factory_reset)
@@ -1371,6 +2158,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, SERVICE_ADD_TEMPLATE, handle_add_template)
     hass.services.async_register(DOMAIN, SERVICE_REMOVE_TEMPLATE_BY_NAME, handle_remove_template_by_name)
     hass.services.async_register(DOMAIN, SERVICE_EDIT_TEMPLATE_BY_NAME, handle_edit_template_by_name)
+    hass.services.async_register(DOMAIN, SERVICE_REDEEM_REWARD, handle_redeem_reward)
+    hass.services.async_register(DOMAIN, SERVICE_ADD_REWARD, handle_add_reward)
+    hass.services.async_register(DOMAIN, SERVICE_EDIT_REWARD_BY_NAME, handle_edit_reward_by_name)
+    hass.services.async_register(DOMAIN, SERVICE_REMOVE_REWARD_BY_NAME, handle_remove_reward_by_name)
     
     websocket_api.async_register_command(hass, ws_get_data)
     websocket_api.async_register_command(hass, ws_complete_task)
@@ -1385,6 +2176,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     websocket_api.async_register_command(hass, ws_add_template)
     websocket_api.async_register_command(hass, ws_edit_template)
     websocket_api.async_register_command(hass, ws_delete_template)
+    websocket_api.async_register_command(hass, ws_add_reward)
+    websocket_api.async_register_command(hass, ws_edit_reward)
+    websocket_api.async_register_command(hass, ws_delete_reward)
+    websocket_api.async_register_command(hass, ws_redeem_reward)
+    websocket_api.async_register_command(hass, ws_cancel_reward_request)
+    websocket_api.async_register_command(hass, ws_update_points)
     
     @websocket_api.websocket_command({
         vol.Required("type"): WS_TYPE_CLEAR_AUDIT_LOG,
@@ -1445,7 +2242,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             f"{base_path}/task-organizer-stats.js", 
             f"{base_path}/task-organizer-settings.js",
             f"{base_path}/task-organizer-protocol.js",
-            f"{base_path}/task-organizer-kanban.js"
+            f"{base_path}/task-organizer-kanban.js",
+            f"{base_path}/task-organizer-rewards.js"
         ]
         
         current_resources = {

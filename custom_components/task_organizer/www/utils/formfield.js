@@ -32,7 +32,7 @@ export function renderCheckbox({
   const attrs = [
     id ? `id="${id}"` : '',
     className ? `class="${className}"` : '',
-    value ? `value="${value}"` : '',
+    (value !== undefined && value !== null && value !== '') ? `value="${value}"` : '',
     checked ? 'checked' : '',
     disabled ? 'disabled' : '',
     style ? `style="${style}"` : '',

@@ -3,6 +3,7 @@ const { localize, renderCheckbox } = await import(`./utils/i18n.js?v=${_v}`);
 await import(`./modals/choice-modal.js?v=${_v}`);
 await import(`./modals/subtask-modal.js?v=${_v}`);
 await import(`./modals/task-modal.js?v=${_v}`);
+await import(`./modals/celebration-modal.js?v=${_v}`);
 
 /**
  * Register card in the Home Assistant Card Picker.
@@ -402,6 +403,7 @@ class TaskOrganizerCard extends HTMLElement {
 
   _onAssignTo(e) {
     const { taskId, userId } = e.detail;
+    const task = this.tasks ? this.tasks[taskId] : null;
     this._hass.callWS({
         type: 'task_organizer/complete_task',
         task_id: taskId,
@@ -409,6 +411,22 @@ class TaskOrganizerCard extends HTMLElement {
     }).then(() => {
         this._fetchData();
         this._showToast(this.localize('done'));
+        if (this.settings.show_completion_animation !== false && task) {
+          const earned = task.complexity || task.points || 1;
+          const celebrationModal = this.shadowRoot.getElementById('modal-celebration');
+          if (celebrationModal) {
+            celebrationModal.open({
+              title: this.localize('celebration_title'),
+              subtitle: this.localize('celebration_task_completed'),
+              name: task.name,
+              description: task.description || this.localize('celebration_task_completed'),
+              icon: task.icon || 'mdi:checkbox-marked-circle-outline',
+              points: `+${earned} ${this.localize('points') || 'Pkt.'}`,
+              isNegative: false,
+              hass: this._hass
+            });
+          }
+        }
     });
   }
 
@@ -872,6 +890,7 @@ class TaskOrganizerCard extends HTMLElement {
    * @param {object|null} pointsDistribution - Mapping of user ID to point values.
    */
   _completeTask(taskId, completedBy, pointsDistribution = null) { 
+    const task = this.tasks ? this.tasks[taskId] : null;
     const payload = { 
       type: 'task_organizer/complete_task', 
       task_id: taskId, 
@@ -884,6 +903,28 @@ class TaskOrganizerCard extends HTMLElement {
       .then(() => {
         this._fetchData();
         this._showToast(this.localize('done'));
+        if (this.settings.show_completion_animation !== false && task) {
+          const currentUserId = this._hass?.user?.id;
+          let earned = task.complexity || task.points || 1;
+          if (pointsDistribution && currentUserId && pointsDistribution[currentUserId] !== undefined) {
+            earned = Math.round((pointsDistribution[currentUserId] / 100 * earned) * 2) / 2;
+          } else if (completedBy && completedBy.length > 1 && currentUserId && completedBy.includes(currentUserId)) {
+            earned = Math.round((earned / completedBy.length) * 2) / 2;
+          }
+          const celebrationModal = this.shadowRoot.getElementById('modal-celebration');
+          if (celebrationModal) {
+            celebrationModal.open({
+              title: this.localize('celebration_title'),
+              subtitle: this.localize('celebration_task_completed'),
+              name: task.name,
+              description: task.description || this.localize('celebration_task_completed'),
+              icon: task.icon || 'mdi:checkbox-marked-circle-outline',
+              points: `+${earned} ${this.localize('points') || 'Pkt.'}`,
+              isNegative: false,
+              hass: this._hass
+            });
+          }
+        }
       })
       .catch(err => {
         console.error("TaskOrganizer: Fehler beim Abschließen der Aufgabe", err);
@@ -1511,7 +1552,7 @@ class TaskOrganizerCard extends HTMLElement {
       description: this.shadowRoot.getElementById('f-description')?.value || "",
       area: this.shadowRoot.getElementById('f-area')?.value || "",
       interval: isOnetime ? 0 : parseInt(this.shadowRoot.getElementById('f-interval')?.value) || 7,
-      complexity: parseInt(this.shadowRoot.getElementById('f-complexity')?.value) || 5, 
+      complexity: Math.round((parseFloat(this.shadowRoot.getElementById('f-complexity')?.value) || 5) * 2) / 2, 
       icon: this.shadowRoot.getElementById('f-icon-picker')?.value || "mdi:broom",
       category: "Allgemein", 
       assignees: assignees,
@@ -1696,6 +1737,7 @@ class TaskOrganizerCard extends HTMLElement {
                 <task-organizer-choice-modal id="modal-choice"></task-organizer-choice-modal>
         <task-organizer-subtask-modal id="modal-subtask"></task-organizer-subtask-modal>
         <task-organizer-task-modal id="modal-task"></task-organizer-task-modal>
+        <task-organizer-celebration-modal id="modal-celebration"></task-organizer-celebration-modal>
       </ha-card>
     `;
     

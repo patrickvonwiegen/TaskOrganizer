@@ -24,7 +24,17 @@ export class TaskOrganizerHistoryModal extends HTMLElement {
     this._render();
     
     if (this._entry) {
-        this.shadowRoot.getElementById('edit-points').value = this._entry.points; 
+        const pointsInput = this.shadowRoot.getElementById('edit-points');
+        if (pointsInput) {
+            pointsInput.value = this._entry.points;
+            if (this._entry.type === 'reward' || this._entry.reward_id || this._entry.points < 0) {
+                pointsInput.removeAttribute('min');
+                pointsInput.max = "0";
+            } else {
+                pointsInput.min = "0";
+                pointsInput.removeAttribute('max');
+            }
+        }
         const userSelect = this.shadowRoot.getElementById('edit-user-select');
         if (userSelect) userSelect.value = this._entry.user_id;
         const dateInput = this.shadowRoot.getElementById('edit-date');
@@ -43,7 +53,14 @@ export class TaskOrganizerHistoryModal extends HTMLElement {
   }
 
   _save() {
-    const points = parseFloat(this.shadowRoot.getElementById('edit-points').value); 
+    const rawVal = parseFloat(this.shadowRoot.getElementById('edit-points').value);
+    let points = isNaN(rawVal) ? 0 : Math.round(rawVal * 2) / 2;
+    const isReward = this._entry && (this._entry.type === 'reward' || this._entry.reward_id || this._entry.points < 0);
+    if (isReward) {
+      points = -Math.abs(points);
+    } else {
+      points = Math.abs(points);
+    }
     const userSelect = this.shadowRoot.getElementById('edit-user-select');
     const userId = userSelect ? userSelect.value : null;
     const dateVal = this.shadowRoot.getElementById('edit-date').value;
@@ -103,7 +120,7 @@ export class TaskOrganizerHistoryModal extends HTMLElement {
       <div id="edit-modal" class="modal">
           <div class="modal-content">
             <h2 style="margin: 0;">${this.localize('edit')}</h2>
-            <ha-input id="edit-points" type="number" label="${this.localize('points')}" step="0.1"></ha-input>
+            <ha-input id="edit-points" type="number" label="${this.localize('points')}" step="0.5"></ha-input>
             <div>
               <label class="form-label">${this.localize('user')}</label>
               <select id="edit-user-select">

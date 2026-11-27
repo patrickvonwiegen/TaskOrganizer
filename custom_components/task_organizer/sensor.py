@@ -1,12 +1,22 @@
 """Sensors for the TaskOrganizer integration."""
 import json
-from datetime import timedelta
+import math
+from datetime import datetime, timedelta
 
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import DEFAULT_OVERDUE_DAYS, DOMAIN, EVENT_TASK_UPDATED
+
+def round_to_half(val: float) -> float:
+    """
+    Round a point value to the nearest 0.5 increment (e.g. 8.3 -> 8.5, 8.2 -> 8.0).
+    
+    :param val: Numeric value to round.
+    :return: Float rounded to the nearest half-point.
+    """
+    return math.floor(float(val) * 2 + 0.5) / 2
 
 async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
     """
@@ -25,6 +35,7 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities):
         TaskOrganizerPointsSensor(hass),
         TaskOrganizerLeaderboardSensor(hass),
         TaskOrganizerTemplatesSensor(hass),
+        TaskOrganizerRewardsSensor(hass),
     ]
     async_add_entities(sensors)
 
@@ -360,4 +371,169 @@ class TaskOrganizerTemplatesSensor(TaskOrganizerBaseSensor):
         return {
             "json_string": json.dumps(templates_list),
             "data": templates_list
+        }
+
+
+class TaskOrganizerRewardsSensor(TaskOrganizerBaseSensor):
+    """Sensor tracking rewards, affordability, and redeemability."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, hass: HomeAssistant):
+        """Initialize the sensor for rewards."""
+        super().__init__(hass, "task_organizer_rewards", "rewards")
+        self._attr_icon = "mdi:gift-outline"
+
+    def _get_household_users(self) -> list[str]:
+        """Return all known household user IDs from total_points or person entities."""
+        users = list(self._data.get("total_points", {}).keys())
+        for state in self._hass.states.async_all("person"):
+            uid = state.attributes.get("user_id")
+            if uid and uid not in users:
+                users.append(uid)
+        return users
+
+    def _evaluate_rewards(self) -> list:
+        """Evaluate all rewards and determine affordability and redeemability."""
+        now_dt = dt_util.now()
+        now_date = now_dt.date()
+        now_time = now_dt.strftime("%H:%M")
+        now_weekday = now_dt.weekday()  # 0=Monday, 6=Sunday
+        now_utc = dt_util.utcnow()
+
+        rewards_data = self._data.get("rewards", {})
+        total_points = self._data.get("total_points", {})
+
+        evaluated = []
+        for reward in rewards_data.values():
+            if reward.get("redemption_mode") == "single" and int(reward.get("redemption_count", 0)) >= 1:
+                continue
+            r = dict(reward)
+            required_pts = float(r.get("points", 0))
+            assignees = r.get("assignees", [])
+            reward_type = r.get("reward_type") or ("individual" if len(assignees) == 1 else "family")
+            r["reward_type"] = reward_type
+            unmet = []
+
+            # 1. Expiration check
+            expires_at = r.get("expires_at")
+            if expires_at:
+                try:
+                    exp_date = dt_util.parse_datetime(str(expires_at))
+                    if exp_date:
+                        exp_date = exp_date.date()
+                    else:
+                        exp_date = datetime.fromisoformat(str(expires_at)).date()
+                    if now_date > exp_date:
+                        unmet.append("expired")
+                except Exception:
+                    pass
+
+            # 2. Weekday check
+            allowed_weekdays = r.get("allowed_weekdays")
+            if allowed_weekdays is not None and len(allowed_weekdays) > 0:
+                if now_weekday not in allowed_weekdays:
+                    unmet.append("weekday_not_allowed")
+
+            # 3. Time window check
+            start_time = r.get("start_time")
+            end_time = r.get("end_time")
+            if start_time and now_time < start_time:
+                unmet.append("time_not_started")
+            if end_time and now_time > end_time:
+                unmet.append("time_ended")
+
+            # 4. Redemption limit check
+            redemption_mode = r.get("redemption_mode", "multiple")
+            redemption_count = int(r.get("redemption_count", 0))
+            max_redemptions = r.get("max_redemptions")
+            if redemption_mode == "single" and redemption_count >= 1:
+                unmet.append("already_redeemed")
+            elif max_redemptions and int(max_redemptions) > 0 and redemption_count >= int(max_redemptions):
+                unmet.append("max_redemptions_reached")
+
+            # 5. Cooldown check
+            cooldown_hours = float(r.get("cooldown_hours", 0) or 0)
+            last_redeemed = r.get("last_redeemed")
+            if cooldown_hours > 0 and last_redeemed:
+                try:
+                    last_dt = dt_util.parse_datetime(last_redeemed)
+                    if last_dt and now_utc < (last_dt + timedelta(hours=cooldown_hours)):
+                        unmet.append("cooldown_active")
+                except Exception:
+                    pass
+
+            # 6. Points check
+            is_affordable = False
+            affordable_by = []
+            if reward_type == "family":
+                users_to_pool = assignees if assignees else self._get_household_users()
+                num_participants = max(1, len(users_to_pool))
+                equal_share = round_to_half(required_pts / num_participants) if required_pts > 0 else 0.0
+                r["equal_share"] = equal_share
+                r["participants"] = users_to_pool
+
+                pool_pts = sum(float(total_points.get(uid, 0.0)) for uid in users_to_pool)
+                r["current_combined_points"] = pool_pts
+                r["current_pool_points"] = pool_pts
+                r["progress_percent"] = min(100.0, round((pool_pts / required_pts) * 100, 1)) if required_pts > 0 else 100.0
+
+                # Check equal share requirement for each participant
+                all_have_equal_share = bool(users_to_pool)
+                for uid in users_to_pool:
+                    if float(total_points.get(uid, 0.0)) < equal_share:
+                        all_have_equal_share = False
+                        break
+
+                if pool_pts >= required_pts and all_have_equal_share:
+                    is_affordable = True
+                else:
+                    if pool_pts < required_pts:
+                        unmet.append("not_enough_points")
+                    if not all_have_equal_share:
+                        unmet.append("not_enough_points_equal_share")
+            else:  # individual
+                eligible_users = assignees if assignees else list(total_points.keys())
+                user_progress = {}
+                for uid in eligible_users:
+                    u_pts = float(total_points.get(uid, 0.0))
+                    prog = min(100.0, round((u_pts / required_pts) * 100, 1)) if required_pts > 0 else 100.0
+                    user_progress[uid] = {"points": u_pts, "progress_percent": prog}
+                    if u_pts >= required_pts:
+                        affordable_by.append(uid)
+                r["user_progress"] = user_progress
+                r["affordable_by"] = affordable_by
+                if affordable_by:
+                    is_affordable = True
+                else:
+                    unmet.append("not_enough_points")
+
+            r["is_affordable"] = is_affordable
+            r["is_redeemable"] = len(unmet) == 0
+            r["unmet_conditions"] = unmet
+            evaluated.append(r)
+
+        return evaluated
+
+    @property
+    def native_value(self) -> int:
+        """Return the count of currently redeemable rewards."""
+        evaluated = self._evaluate_rewards()
+        return sum(1 for r in evaluated if r["is_redeemable"])
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Return rewards array and metadata as state attributes."""
+        evaluated = self._evaluate_rewards()
+        affordable = [r for r in evaluated if r["is_affordable"]]
+        redeemable = [r for r in evaluated if r["is_redeemable"]]
+        return {
+            "total_rewards": len(evaluated),
+            "affordable_count": len(affordable),
+            "redeemable_count": len(redeemable),
+            "affordable_rewards": affordable,
+            "redeemable_rewards": redeemable,
+            "rewards": evaluated,
+            "data": evaluated,
+            "json_string": json.dumps(evaluated),
         }

@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.0.0]
+
+### 🚀 New Features
+- **Task Completion Celebration Animation (`task-organizer-card`, `task-organizer-kanban`):** Added a celebratory confirmation dialog. Added a new toggle under settings board.
+- **Household Rewards System:** Introduce a comprehensive rewards system allowing users to redeem accumulated points for custom household rewards
+- **Combined Users Settings:** Redesigned "Benutzer" (Users) settings section consolidating user lifetime point balances and monthly point goals in a unified view.
+- **Rewards Sensor Entity (`sensor.task_organizer_rewards`):** Tracks total, affordable, and redeemable rewards with rich attributes including equal share and approval state.
+- **Services & Events:** Added `redeem_reward` (with `auto_approve` support), `add_reward`, `edit_reward_by_name`, and `remove_reward_by_name` services, alongside `task_organizer_reward_created`, `task_organizer_reward_redeemed`, and `task_organizer_reward_available` events.
+
+### 🐛 Bug Fixes
+
+
 ## [2.1.0]
 
 ### 🚀 New Features
