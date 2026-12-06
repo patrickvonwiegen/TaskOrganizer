@@ -18,6 +18,14 @@ export class TaskOrganizerChoiceModal extends HTMLElement {
     return localize(this._hass, key, replace);
   }
 
+  /**
+   * Opens the points distribution modal for a task and initializes user shares.
+   * @param {string} taskId - The unique identifier of the task.
+   * @param {object} task - The task object being completed.
+   * @param {object} users - Mapping of user IDs to display names.
+   * @param {object} hass - The Home Assistant instance.
+   * @param {object} [settings={}] - Global integration settings.
+   */
   open(taskId, task, users, hass, settings = {}) {
     this._taskId = taskId;
     this._task = task;
@@ -26,7 +34,9 @@ export class TaskOrganizerChoiceModal extends HTMLElement {
     this._settings = settings;
     
     const currentUserId = this._hass.user?.id;
-    const taskAssignees = Array.isArray(task.assignees) ? task.assignees : [];
+    const taskAssignees = Array.isArray(task.assignees)
+      ? task.assignees
+      : (typeof task.assignees === 'string' && task.assignees ? [task.assignees] : []);
     
     this._activeUids = Object.keys(this._users).filter(uid => 
         taskAssignees.length === 0 || taskAssignees.includes(uid) || uid === currentUserId

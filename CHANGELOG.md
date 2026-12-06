@@ -4,7 +4,7 @@
 
 ### 🚀 New Features
 - **Adaptive Task Learning & Suggestions (Interval, Points & Assignees):** Displays recommendation banners in the task edit popup between title and navigation tabs when the actual historical completion interval, awarded points, or assignees deviate from the configured values. Fully responsive with mobile-optimized stacked layout to avoid text squishing and button overflow.
-- **Task Completion Celebration Animation (`task-organizer-card`, `task-organizer-kanban`):** Added a celebratory confirmation dialog. Added a new toggle under settings board.
+- **Task Completion Celebration Animation:** Added a celebratory confirmation dialog. Added a new toggle under settings board.
 - **Household Rewards System:** Introduce a rewards system allowing users to redeem accumulated points for custom household rewards.
 - **Kids Mode:** Users marked with Kids Mode cannot independently complete tasks without confirmation from an adult user. Tasks awaiting approval are prominently displayed at the very top of the task list with in-progress blue styling.
 

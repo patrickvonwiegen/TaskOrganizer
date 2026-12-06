@@ -5,10 +5,7 @@ TaskOrganizer is a integration for Home Assistant designed to manage household t
 Suggestions for improvement or bug reports are welcome.
 
 ## Features
-* **Task Management**: Show, create, edit, and delete tasks directly in your dashboard. Assign tasks to specific areas and give them a unique icon.
-* **Search Functionality**: Quickly find tasks by name or description using the integrated search bar.
-* **Subtasks**: Break down complex tasks into smaller sub-steps. Includes a progress indicator (%) and a dedicated completion dialog.
-* **One-time & Recurring Tasks**: Supports both recurring tasks with an interval and one-time tasks that are deleted upon completion.
+* **Task Management**: Show, search, create, edit, and delete tasks directly in your dashboard. Assign tasks to specific areas and give them a unique icon. Break down complex tasks into smaller sub-steps. Supports  recurring tasks with an interval and one-time tasks that are deleted upon completion. 
 * **Task Templates**: Create and manage templates to quickly add frequently used tasks.
 * **Points System**: Each task has a complexity level (1-10); points can be distributed flexibly upon completion. For 3+ participants, an interactive spider chart allows shifting the point tendency by dragging a center point. 
 * **Interval Management**: Tasks can be paused until a specific date or have their next due date manually set to any chosen date. You can also restrict tasks to specific active months (seasonal tasks) and override the global overdue setting for individual tasks.
@@ -26,8 +23,7 @@ Suggestions for improvement or bug reports are welcome.
 * **Kanban Board**: Keep track of all your tasks at a glance.
 
 ## Installation
-### Option 1: HACS (Recommended)
-- Add this repository to HACS.
+### Option 1: Marketplace (Recommended)
 - Search for "TaskOrganizer" under "Integrations".
 - Install the integration.
 - Restart Home Assistant.
@@ -538,7 +534,12 @@ Fired when a pending Kids Mode task approval request is resolved (either approve
 - **completed_by**: List of user IDs for whom the task was requested.
 
 
-## Installation & Data Storage
-All data is stored securely in the internal Home Assistant database at .storage/task_organizer.storage.
+## Data Storage
+TaskOrganizer stores its configuration, state, and media across the following locations in your Home Assistant configuration directory (`/config`):
 
-Colors and overdue thresholds can be defined globally within the settings card.
+* **Task Metadata & Settings (`.storage/task_organizer.storage`):**
+  All core integration data — including tasks, history logs, templates, rewards, user point balances, and global settings — is stored securely in Home Assistant's internal storage JSON file at `.storage/task_organizer.storage`.
+
+* **File Attachments & Images (`www/task_organizer_media/`):**
+  Uploaded file attachments and images attached to tasks are saved to `www/task_organizer_media/` (accessible in the frontend via `/local/task_organizer_media/`).
+  * Unused and removed attachment files are automatically cleaned up when attachments or tasks are deleted.

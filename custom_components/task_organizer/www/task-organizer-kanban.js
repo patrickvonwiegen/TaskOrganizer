@@ -272,19 +272,14 @@ class TaskOrganizerKanban extends HTMLElement {
     }
   }
 
+  /**
+   * Opens the points distribution modal to complete the task.
+   * @param {string} taskId - The unique identifier of the task.
+   */
   _proceedToAssigneeCheck(taskId) {
-    const task = this.tasks[taskId];
-    const currentUserId = this._hass.user?.id;
-    let assignees = task.assignees || [];
-    if (typeof assignees === 'string') assignees = [assignees];
-
-    const isOnlyMe = assignees.length === 1 && assignees[0] === currentUserId;
-
-    if (isOnlyMe) {
-      this._completeTask(taskId, [currentUserId], { [currentUserId]: 100 });
-    } else {
-      this.shadowRoot.getElementById('modal-choice').open(taskId, this.tasks[taskId], this.users, this._hass, this.settings);
-    }
+    const task = this.tasks?.[taskId];
+    if (!task) return;
+    this.shadowRoot.getElementById('modal-choice').open(taskId, task, this.users, this._hass, this.settings);
   }
 
   _completeTask(taskId, completedBy, userPoints) {
