@@ -284,7 +284,7 @@ class TaskOrganizerCard extends HTMLElement {
             this.currentPage = 1;
             this._renderTaskList();
         }
-        this._updateSearchVisibility();
+        this._updateSearchVisibility(this._searchVisible);
     } 
     else if (target.id === 'btn-search-clear') {
         this._searchTerm = "";
@@ -2225,15 +2225,16 @@ class TaskOrganizerCard extends HTMLElement {
 
   /**
    * Updates the visibility of the search bar based on internal state.
+   * @param {boolean} [focusInput=false] - Whether to focus the search input when shown.
    */
-  _updateSearchVisibility() {
+  _updateSearchVisibility(focusInput = false) {
       const container = this.shadowRoot.getElementById('search-container');
       const searchField = this.shadowRoot.getElementById('search-field');
       if (!container) return;
       
       if (this._searchVisible) {
           container.classList.add('visible');
-          if (searchField) setTimeout(() => searchField.focus(), 50); 
+          if (focusInput && searchField) setTimeout(() => searchField.focus(), 50); 
       } else {
           container.classList.remove('visible');
       }
@@ -2250,7 +2251,7 @@ class TaskOrganizerCard extends HTMLElement {
         this._skeletonBuilt = true;
     }
 
-    this._updateSearchVisibility();
+    this._updateSearchVisibility(false);
     this._renderTaskList();
   }
 

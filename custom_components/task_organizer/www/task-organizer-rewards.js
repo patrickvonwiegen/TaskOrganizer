@@ -943,7 +943,7 @@ class TaskOrganizerRewards extends HTMLElement {
     }
 
     this._updateHeader();
-    this._updateSearchVisibility();
+    this._updateSearchVisibility(false);
     this._renderGrid();
     this._updateModals();
   }
@@ -1013,7 +1013,7 @@ class TaskOrganizerRewards extends HTMLElement {
           const searchField = this.shadowRoot.getElementById('search-field');
           if (searchField) searchField.value = "";
         }
-        this._updateSearchVisibility();
+        this._updateSearchVisibility(this._searchVisible);
         this._renderGrid();
       });
     }
@@ -1094,15 +1094,16 @@ class TaskOrganizerRewards extends HTMLElement {
 
   /**
    * Updates visibility of the search input field.
+   * @param {boolean} [focusInput=false] - Whether to focus the search input when visible.
    */
-  _updateSearchVisibility() {
+  _updateSearchVisibility(focusInput = false) {
     const container = this.shadowRoot.getElementById('search-container');
     const searchField = this.shadowRoot.getElementById('search-field');
     if (!container) return;
 
     if (this._searchVisible) {
       container.classList.add('visible');
-      if (searchField) setTimeout(() => searchField.focus(), 50);
+      if (focusInput && searchField) setTimeout(() => searchField.focus(), 50);
     } else {
       container.classList.remove('visible');
     }

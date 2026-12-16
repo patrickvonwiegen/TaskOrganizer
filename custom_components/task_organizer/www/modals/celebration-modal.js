@@ -113,6 +113,25 @@ export class TaskOrganizerCelebrationModal extends HTMLElement {
   }
 
   /**
+   * Blurs the deepest active element across Shadow DOM boundaries so an active
+   * input does not keep or re-open the mobile virtual keyboard when the modal opens.
+   */
+  _blurActiveElement() {
+    let active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    if (
+      active &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      typeof active.blur === 'function'
+    ) {
+      active.blur();
+    }
+  }
+
+  /**
    * Opens the celebration modal with given configuration options.
    * @param {object} options - Configuration options.
    * @param {string} [options.title] - Pill title at top (defaults to 'celebration_title').
@@ -125,6 +144,7 @@ export class TaskOrganizerCelebrationModal extends HTMLElement {
    * @param {object} [options.hass] - Home Assistant instance.
    */
   open(options = {}) {
+    this._blurActiveElement();
     this._options = options;
     if (options.hass) {
       this._hass = options.hass;

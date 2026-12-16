@@ -725,14 +725,14 @@ class TaskOrganizerKanban extends HTMLElement {
                     this._renderBoard();
                 }
                 this._searchVisible = !this._searchVisible;
-                this._updateSearchVisibility();
+                this._updateSearchVisibility(this._searchVisible);
             });
             this.shadowRoot.getElementById('btn-clear-search').addEventListener('click', () => {
                 this.shadowRoot.getElementById('search-field').value = '';
                 this._searchTerm = '';
                 this._renderBoard();
                 this._searchVisible = false;
-                this._updateSearchVisibility();
+                this._updateSearchVisibility(false);
             });
             this.shadowRoot.getElementById('search-field').addEventListener('input', (e) => {
                 this._searchTerm = e.target.value;
@@ -747,20 +747,24 @@ class TaskOrganizerKanban extends HTMLElement {
 
         this._skeletonBuilt = true;
     }
-    this._updateSearchVisibility();
+    this._updateSearchVisibility(false);
     this.style.setProperty('--kanban-zoom', this._config.zoom !== undefined ? this._config.zoom : 1.0);
     if (this._dataLoaded) {
         this._renderBoard();
     }
   }
 
-  _updateSearchVisibility() {
+  /**
+   * Updates visibility of the search input field.
+   * @param {boolean} [focusInput=false] - Whether to focus the search input when visible.
+   */
+  _updateSearchVisibility(focusInput = false) {
       const container = this.shadowRoot.getElementById('search-container');
       const searchField = this.shadowRoot.getElementById('search-field');
       if (!container) return;
       if (this._searchVisible) {
           container.classList.add('visible');
-          if (searchField) setTimeout(() => searchField.focus(), 50); 
+          if (focusInput && searchField) setTimeout(() => searchField.focus(), 50); 
       } else {
           container.classList.remove('visible');
       }
